@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+    function activeUser() {
+      return signedIn()
+        && exists(userPath(request.auth.uid))
+        && get(userPath(request.auth.uid)).data.active == true;
+    }
+    function isAdmin() {
+      return activeUser()
+        && get(userPath(request.auth.uid)).data.role == 'admin';
+    }
+    function owns(data) {
+      return activeUser() && data.ownerUid == request.auth.uid;
+    }
+    function projectOwned(projectId) {
+      return activeUser()
+        && exists(/databases/$(database)/documents/projects/$(projectId))
+        && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerUid == request.auth.uid;
+    }
+    function processOwned(processId, projectId) {
+      return activeUser()
+        && exists(/databases/$(database)/documents/processes/$(processId))
+        && get(/databases/$(database)/documents/processes/$(processId)).data.ownerUid == request.auth.uid
+        && get(/databases/$(database)/documents/processes/$(processId)).data.projectId == projectId;
+    }
+
+    match /users/{uid} {
+      allow get: if activeUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      // Bootstrap the first administrator with the Firebase Console or the
+      // local Admin SDK migration script. Client-side role changes are admin-only.
+      allow create, update: if isAdmin()
+        && request.resource.data.role in ['admin', 'worker'];
+      allow delete: if isAdmin() && resource.data.role == 'worker';
+    }
+
+    match /projects/{projectId} {
+      allow read: if owns(resource.data) || isAdmin();
+      allow create: if activeUser()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 200;
+      allow update: if (owns(resource.data) || isAdmin())
+        && (request.resource.data.ownerUid == resource.data.ownerUid || isAdmin());
+      allow delete: if owns(resource.data) || isAdmin();
+    }
+
+    match /processes/{processId} {
+      allow read: if owns(resource.data) || isAdmin();
+      allow create: if activeUser()
+        && request.resource.data.ownerUid == request.auth.uid
+        && projectOwned(request.resource.data.projectId);
+      allow update: if (owns(resource.data)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.projectId == resource.data.projectId)
+        || isAdmin();
+      allow delete: if owns(resource.data) || isAdmin();
+    }
+
+    match /flows/{flowId} {
+      allow read: if owns(resource.data) || isAdmin();
+      allow create: if activeUser()
+        && request.resource.data.ownerUid == request.auth.uid
+        && projectOwned(request.resource.data.projectId)
+        && request.resource.data.processId is int
+        && processOwned(request.resource.data.processId, request.resource.data.projectId);
+      allow update: if (owns(resource.data)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.projectId == resource.data.projectId
+          && request.resource.data.processId == resource.data.processId)
+        || isAdmin();
+      allow delete: if owns(resource.data) || isAdmin();
+    }
+
+    match /emissionFactors/{factorId} {
+      allow read: if activeUser()
+        && (resource.data.ownerUid == null || resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isAdmin()
+        || (activeUser()
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.category in ['custom', 'process output']);
+      // Workers may update only calculated values on their own generated outputs.
+      allow update: if isAdmin()
+        || (owns(resource.data)
+          && resource.data.category == 'process output'
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.category == resource.data.category
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['factor', 'unit', 'factor_unit', 'source']))
+        || (owns(resource.data)
+          && resource.data.category == 'process output'
+          && request.resource.data.category == 'custom'
+          && request.resource.data.ownerUid == null
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['category', 'source', 'ownerUid']));
+      allow delete: if isAdmin()
+        || (owns(resource.data) && resource.data.category == 'process output');
+    }
+
+    match /counters/{collectionName} {
+      allow get: if activeUser();
+      allow list: if false;
+      allow create: if activeUser() && request.resource.data.nextId == 2;
+      allow update: if activeUser()
+        && request.resource.data.nextId == resource.data.nextId + 1
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextId']);
+      allow delete: if false;
+    }
+  }
+}

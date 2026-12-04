@@ -1,0 +1,28 @@
+.venv/
+__pycache__/
+*.py[cod]
+frontend/node_modules/
+frontend/dist/
+.env
+lca.db
+*.sqlite
+*.sqlite3
+.env.local
+.env.*.local
+service-account*.json
+*firebase-adminsdk*.json
+user-map.json
+migration-user-map.json
+firebase-debug.log
+.firebase/
+.migration-venv/
+
+# Firebase Admin migration credentials
+serviceAccountKey.json
+# All environment files
+.env.*
+!.env.example
+
+# SQLite temporary files
+*.db-shm
+*.db-wal

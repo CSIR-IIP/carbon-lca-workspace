@@ -1,0 +1,1889 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Carbon LCA</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<!-- Scripts are pinned to exact versions and checked with Subresource Integrity (SHA-384 of the
+     npm package files). If you change a version, rebuild with build.py so the hashes update. -->
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.25.6/babel.min.js" integrity="sha384-EIcs2MbARRLcLs7Gv2wqqhhfMlcLeW9yuJsWki1r5iveN1F5gpzHOwAKycJqSQOI" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script>
+  // If a script is blocked (offline, or a failed integrity check) say so instead of a blank page.
+  window.addEventListener("DOMContentLoaded", function () {
+    if (typeof React === "undefined" || typeof ReactDOM === "undefined" || typeof Babel === "undefined") {
+      document.getElementById("root").innerHTML =
+        '<p style="font:15px/1.6 system-ui,sans-serif;max-width:560px;margin:48px auto;color:#b91c1c">' +
+        "The page's scripts did not load. You may be offline, or a script failed its integrity check. " +
+        "Check the browser console; if you changed a script version, rebuild the page so the hashes match.</p>";
+    }
+  });
+</script>
+<style>
+/* ============================================================
+   TOKENS — Dynamic Liquid Glass
+   Every text colour below is checked for at least 4.5:1 on the glass it sits on.
+   ============================================================ */
+:root {
+  --canvas: #f0f4f8;
+  --bg-mesh-1: hsla(190, 90%, 85%, 1);
+  --bg-mesh-2: hsla(280, 70%, 90%, 1);
+  --bg-mesh-3: hsla(160, 80%, 85%, 1);
+  --bg-mesh-4: hsla(330, 70%, 90%, 1);
+
+  --glass-bg: rgba(255, 255, 255, 0.45);
+  --glass-bg-strong: rgba(255, 255, 255, 0.65);
+  --glass-bg-hover: rgba(255, 255, 255, 0.8);
+  --glass-border: rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 16px 40px -8px rgba(31, 48, 70, 0.15), inset 0 2px 4px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(0, 0, 0, 0.02);
+  --glass-shadow-hover: 0 24px 56px -12px rgba(31, 48, 70, 0.25), inset 0 2px 6px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(0, 0, 0, 0.02);
+  --glass-blur: blur(28px) saturate(180%);
+  --glass-sheen: linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.2) 25%, transparent 50%);
+
+  --ink: #0f172a;
+  --ink-soft: #334155;
+  --muted: #526074;            /* was #64748b: darkened so small captions pass 4.5:1 on tinted glass */
+  --line: rgba(15, 23, 42, 0.08);
+  --line-strong: rgba(15, 23, 42, 0.15);
+
+  --accent: #0ea5e9;           /* decorative only (bars, borders, glow) */
+  --accent-strong: #0284c7;
+  --accent-text: #0369a1;      /* accent used for text: 5.6:1 on glass */
+  --accent-glow: rgba(14, 165, 233, 0.3);
+  --accent-soft: rgba(14, 165, 233, 0.1);
+  --danger: #ef4444;
+  --danger-text: #b91c1c;      /* 6.1:1 on glass */
+  --danger-soft: rgba(239, 68, 68, 0.1);
+  --warn: #92400e;             /* 6.7:1 on glass */
+
+  --btn-bg: linear-gradient(180deg, #0369a1 0%, #075985 100%);
+  --btn-fg: #ffffff;
+  --btn-shadow: 0 8px 20px -4px var(--accent-glow), inset 0 2px 2px rgba(255, 255, 255, 0.4), inset 0 -2px 4px rgba(0, 0, 0, 0.1);
+
+  --sans: 'Inter', system-ui, sans-serif;
+  --display: 'Outfit', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', monospace;
+
+  --spring: cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  --smooth: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.dark {
+  --canvas: #0b1120;
+  --bg-mesh-1: hsla(190, 90%, 15%, 1);
+  --bg-mesh-2: hsla(280, 70%, 15%, 1);
+  --bg-mesh-3: hsla(160, 80%, 10%, 1);
+  --bg-mesh-4: hsla(330, 70%, 12%, 1);
+
+  --glass-bg: rgba(30, 41, 59, 0.4);
+  --glass-bg-strong: rgba(30, 41, 59, 0.7);
+  --glass-bg-hover: rgba(51, 65, 85, 0.6);
+  --glass-border: rgba(255, 255, 255, 0.15);
+  --glass-shadow: 0 16px 40px -8px rgba(0, 0, 0, 0.6), inset 0 1px 2px rgba(255, 255, 255, 0.15), inset 0 -1px 2px rgba(0, 0, 0, 0.2);
+  --glass-shadow-hover: 0 24px 56px -12px rgba(0, 0, 0, 0.8), inset 0 1px 3px rgba(255, 255, 255, 0.25), inset 0 -1px 2px rgba(0, 0, 0, 0.2);
+  --glass-sheen: linear-gradient(135deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.05) 25%, transparent 50%);
+
+  --ink: #f8fafc;
+  --ink-soft: #cbd5e1;
+  --muted: #94a3b8;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.15);
+
+  --accent: #2dd4bf;
+  --accent-strong: #14b8a6;
+  --accent-text: #5eead4;
+  --accent-glow: rgba(45, 212, 191, 0.25);
+  --accent-soft: rgba(45, 212, 191, 0.15);
+  --danger: #f87171;
+  --danger-text: #fca5a5;
+  --danger-soft: rgba(248, 113, 113, 0.15);
+  --warn: #fbbf24;
+
+  --btn-bg: linear-gradient(180deg, #2dd4bf 0%, #14b8a6 100%);
+  --btn-fg: #0b1120;           /* dark text on teal: 7.6:1 (white would be 2.5:1) */
+  --btn-shadow: 0 8px 20px -4px var(--accent-glow), inset 0 2px 2px rgba(255, 255, 255, 0.2), inset 0 -2px 4px rgba(0, 0, 0, 0.2);
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none !important}
+html,body{min-height:100%}
+body{
+  font:400 1rem/1.5 var(--sans);
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+  font-variant-numeric:tabular-nums;
+  min-height:100vh;
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(at 10% 10%, var(--bg-mesh-1) 0px, transparent 50%),
+    radial-gradient(at 90% 20%, var(--bg-mesh-2) 0px, transparent 50%),
+    radial-gradient(at 50% 90%, var(--bg-mesh-3) 0px, transparent 50%),
+    radial-gradient(at 80% 80%, var(--bg-mesh-4) 0px, transparent 50%);
+  background-size: 200% 200%;
+  animation: bg-shift 15s ease-in-out infinite alternate;
+  transition: background-color 0.5s, color 0.5s;
+}
+@keyframes bg-shift {
+  0% { background-position: 0% 0%; }
+  100% { background-position: 100% 100%; }
+}
+
+h1,h2,h3,h4{font-weight:500}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:3px}
+
+.shell{padding:30px clamp(16px, 4vw, 64px) 64px; max-width:1600px; margin:0 auto;}
+.page{max-width:1440px;margin:0 auto;outline:none}
+.skip{position:absolute;left:8px;top:-72px;background:var(--ink);color:var(--canvas);padding:12px 16px;border-radius:12px;z-index:200;transition:top var(--smooth)}
+.skip:focus{top:8px}
+.meta{font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.08em; color:var(--muted);}
+.sec{font-size:.875rem; color:var(--muted);}
+
+/* ---------- Controls ---------- */
+input,select,button{font:inherit; font-size:.875rem; line-height:1.25;}
+input,select{
+  width:100%; min-height:48px; padding:12px 16px;
+  background-color: rgba(0, 0, 0, 0.05);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.02);
+  backdrop-filter: blur(12px);
+  transition: all 0.3s var(--spring);
+}
+body.dark input, body.dark select {
+  background-color: rgba(0, 0, 0, 0.2);
+  border-color: var(--glass-border);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.3);
+}
+input:hover, select:hover { background-color: rgba(255, 255, 255, 0.1); }
+input:focus, select:focus{
+  outline: none;
+  border-color: var(--accent-text);
+  background-color: var(--canvas);
+  box-shadow: 0 0 0 4px var(--accent-glow), inset 0 2px 4px rgba(0, 0, 0, 0.02);
+  transform: translateY(-2px);
+}
+input::placeholder{color:var(--muted); opacity:.85}
+input:disabled{background-color:var(--line); color:var(--muted); border-color:transparent; box-shadow:none; transform:none;}
+input[aria-invalid="true"]{border-color:var(--danger-text); box-shadow:0 0 0 3px var(--danger-soft)}
+
+select{
+  appearance:none; cursor:pointer; padding-right:40px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23526074' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 16px center;
+  background-size: 14px;
+}
+body.dark select {
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23cbd5e1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+button{
+  cursor:pointer; min-height:48px; padding:12px 20px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 14px;
+  font-weight: 600;
+  display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  white-space:nowrap;
+  box-shadow: var(--btn-shadow);
+  transition: all 0.25s var(--spring);
+}
+button:hover:not(:disabled){ transform: translateY(-3px) scale(1.02); box-shadow: 0 12px 24px -4px var(--accent-glow), inset 0 2px 4px rgba(255, 255, 255, 0.5); }
+button:active:not(:disabled){ transform: translateY(1px) scale(0.98); box-shadow: 0 2px 8px -4px var(--accent-glow); }
+button:disabled{ opacity:.55; cursor:not-allowed; box-shadow:none; transform:none; }
+button[aria-busy="true"]{ cursor:progress; }
+
+button.ghost{
+  background: var(--glass-bg);
+  color: var(--ink);
+  border-color: var(--glass-border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03), inset 0 1px 2px rgba(255, 255, 255, 0.5);
+}
+body.dark button.ghost { box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(255, 255, 255, 0.1); }
+button.ghost:hover:not(:disabled){ background: var(--glass-bg-hover); box-shadow: 0 8px 16px rgba(0, 0, 0, 0.06); }
+button.ghost[aria-pressed=true]{ background: var(--accent-strong); color: #fff; border-color: transparent; box-shadow: inset 0 2px 4px rgba(0,0,0,0.2); }
+
+button.destructive{ --btn-fg:#fff; background: linear-gradient(180deg, #b91c1c 0%, #991b1b 100%); box-shadow: 0 8px 20px -4px rgba(185, 28, 28, 0.3); }
+body.dark button.destructive{ --btn-fg:#0b1120; background: linear-gradient(180deg, #fca5a5 0%, #f87171 100%); }
+
+button.quiet{ background: transparent; color: var(--danger-text); border-color: transparent; box-shadow: none; }
+button.quiet:hover:not(:disabled){ background: var(--danger-soft); transform: none; }
+
+button.plain{ background: none; color: inherit; border: 0; padding: 0; min-height: auto; font-weight: inherit; text-align: left; font-size: inherit; box-shadow: none; }
+button.plain:hover:not(:disabled){ background: none; transform: none; text-decoration: underline; text-underline-offset: 4px; }
+
+button.icon-btn{ width: 44px; height: 44px; padding: 0; background: transparent; color: var(--muted); border: 1px solid transparent; box-shadow: none; border-radius: 12px;}
+button.icon-btn:hover:not(:disabled){ background: var(--glass-bg); color: var(--ink); box-shadow: 0 4px 12px rgba(0,0,0,0.05); transform: none; }
+button.icon-btn.danger:hover:not(:disabled){ color: var(--danger-text); background: var(--danger-soft); }
+
+.icon{width:18px;height:18px;flex-shrink:0}
+[data-tooltip]{position:relative}
+[data-tooltip]::after{
+  content:attr(data-tooltip); position:absolute; bottom:100%; right:0; transform:translateY(-4px);
+  background: var(--ink); color:var(--canvas); font-size:.75rem; font-weight:500;
+  padding:6px 10px; border-radius:8px; white-space:nowrap;
+  opacity:0; pointer-events:none; transition:opacity 0.2s; z-index:100;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.2);
+}
+[data-tooltip]:hover::after,[data-tooltip]:focus-visible::after{opacity:1}
+
+/* ---------- Fields ---------- */
+.field-v{display:flex; flex-direction:column; gap:8px; min-width:0}
+.field-v label{font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.05em; color:var(--muted)}
+.field-err{font-size:.8125rem; color:var(--danger-text); font-weight:600; line-height:1.4}
+.row2{display:grid; grid-template-columns:1fr 1fr; gap:16px}
+.stack{display:flex; flex-direction:column; gap:24px}
+.stack-sm{display:flex; flex-direction:column; gap:12px}
+.inline{display:flex; gap:12px; flex-wrap:wrap; align-items:center}
+.check{display:flex; align-items:center; gap:10px; min-height:44px; font-size:.875rem; color:var(--ink-soft); cursor:pointer}
+.check input{width:20px; min-height:20px; height:20px; accent-color:var(--accent-strong); border-radius:6px; box-shadow:none}
+.preview{font-size:.8125rem; color:var(--ink-soft); background:var(--accent-soft); border-radius:12px; padding:10px 14px; line-height:1.5}
+.preview b{font-family:var(--mono); color:var(--ink); font-weight:600}
+.warn-text{color:var(--warn); font-weight:600}
+
+/* ---------- Header & Project Bar ---------- */
+.masthead{
+  display:flex; align-items:center; gap:16px; flex-wrap:wrap;
+  padding:6px 0 24px; margin-bottom:32px;
+  border-bottom: 1px solid var(--line-strong);
+}
+.wordmark{font:600 2.25rem/1.1 var(--display); display:flex; align-items:center; gap:12px; letter-spacing:-0.03em; color:var(--ink);}
+.wordmark svg{
+  width:48px; height:48px; padding:10px; border-radius:16px;
+  color:var(--accent-text);
+  background: var(--glass-bg-strong);
+  box-shadow: 0 8px 24px var(--accent-glow), inset 0 2px 4px rgba(255,255,255,0.5);
+}
+.tagline{font:500 1rem/1.5 var(--display); color:var(--muted); margin-left: 8px;}
+.theme-toggle{margin-left:auto;}
+
+.project-bar{display:flex; align-items:flex-end; gap:20px; flex-wrap:wrap; margin-bottom:40px}
+.project-bar .field-v{min-width:240px; flex:0 1 280px}
+.spacer{margin-left:auto}
+.del-proj-btn { color:var(--muted); border-color:transparent; background:transparent; padding:10px; min-height:48px; box-shadow:none;}
+.del-proj-btn:hover:not(:disabled) { color:var(--danger-text); background:var(--danger-soft); transform:none; box-shadow:none;}
+
+/* ---------- Layout ---------- */
+.layout{display:grid; grid-template-columns:minmax(0,1fr) 380px; gap:32px; align-items:start}
+.sidebar{position:sticky; top:32px; height:calc(100vh - 64px)}
+.layout.rail{grid-template-columns:minmax(0,1fr) 48px}
+.sidebar.is-rail{height:auto}
+.rail-btn{
+  width:48px; height:48px; min-height:auto; padding:0; border-radius:50%;
+  position:sticky; top:32px; display:flex; align-items:center; justify-content:center;
+  background:var(--glass-bg); border:1px solid var(--glass-border);
+  box-shadow:var(--glass-shadow); color:var(--accent-text);
+  backdrop-filter:var(--glass-blur); -webkit-backdrop-filter:var(--glass-blur);
+}
+.rail-btn:hover:not(:disabled){transform:translateY(-4px) scale(1.05); box-shadow:var(--glass-shadow-hover); background:var(--glass-bg-hover);}
+
+/* ---------- Glass Panels & Gloss ---------- */
+.panel, .pcard, .add-process-card, .inv-frame {
+  position: relative;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  transition: all 0.4s var(--spring);
+  overflow: hidden;
+}
+.panel::before, .pcard::before, .add-process-card::before, .inv-frame::before {
+  content: ""; position: absolute; inset: 0;
+  background: var(--glass-sheen);
+  pointer-events: none; z-index: 0;
+}
+
+/* ---------- Dashboard ---------- */
+.panel { border-radius: 24px; padding: 0; }
+.dash { padding: 32px; display: flex; flex-direction: column; gap: 24px; position: relative; z-index: 1; }
+.dash-row{display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; position:relative; z-index:1}
+.dash-total{display:flex; flex-direction:column; gap:6px;}
+.dash-total h2{font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:.08em; color:var(--muted);}
+.dash-total b{font:700 3.5rem/1 var(--display); letter-spacing:-.04em; color:var(--ink); text-shadow: 0 2px 4px rgba(0,0,0,0.1);}
+body.dark .dash-total b { text-shadow: 0 0 20px var(--accent-glow); }
+.dash-total > span{font-size:.875rem; color:var(--muted); font-weight:500;}
+
+.dash-stats{display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; max-width:100%}
+.dash-stats > span { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:.06em; min-width:0; }
+.dash-stats > span + span { border-left:1px solid var(--line-strong); padding-left:24px; }
+.dash-stats b{color:var(--ink); font-weight:700; font-family:var(--display); font-size:1.5rem; line-height:1.1; text-transform:none; letter-spacing:0}
+.dash-stats b.multi{font-family:var(--mono); font-size:.8125rem; font-weight:600; overflow-wrap:anywhere; max-width:220px}
+
+/* Luminous Progress Bar */
+.share-bar{
+  display:flex; gap:4px; height:16px;
+  background: var(--line);
+  border-radius:999px; overflow:hidden;
+  box-shadow: inset 0 2px 6px rgba(0,0,0,0.06), 0 1px 1px rgba(255,255,255,0.5);
+  margin: 8px 0;
+  border: 1px solid var(--line-strong);
+  position: relative; z-index: 1;
+}
+body.dark .share-bar { box-shadow: inset 0 2px 6px rgba(0,0,0,0.5), 0 1px 1px rgba(255,255,255,0.05); }
+/* The share bar's segments are controls: hover or focus them to highlight the step. */
+.share-bar .seg{
+  display:block; height:100%; cursor:pointer; outline:none; flex-shrink:0;
+  background: linear-gradient(90deg, #38bdf8, #0ea5e9);
+  box-shadow: inset 0 2px 2px rgba(255,255,255,0.5);
+  border-radius:999px; transform-origin: left center;
+  transition: width 600ms var(--spring), filter 0.2s, box-shadow 0.2s;
+  animation: bar-in 0.9s var(--smooth) backwards; animation-delay: calc(var(--i, 0) * 70ms + 150ms);
+}
+body.dark .share-bar .seg{ background: linear-gradient(90deg, #2dd4bf, #14b8a6); box-shadow: inset 0 2px 2px rgba(255,255,255,0.3), 0 0 10px var(--accent-glow); }
+.share-bar .seg:hover, .share-bar .seg:focus-visible{ filter: brightness(1.15); }
+.share-bar .seg.hot{ filter: brightness(1.2); box-shadow: 0 0 0 2px var(--accent-glow), inset 0 2px 2px rgba(255,255,255,0.5); }
+.share-bar i{
+  display:block;
+  background: linear-gradient(90deg, #38bdf8, #0ea5e9);
+  box-shadow: inset 0 2px 2px rgba(255,255,255,0.5);
+  transition: width 600ms var(--spring);
+  border-radius:999px;
+}
+body.dark .share-bar i { background: linear-gradient(90deg, #2dd4bf, #14b8a6); box-shadow: inset 0 2px 2px rgba(255,255,255,0.3), 0 0 10px var(--accent-glow); }
+.dash-foot{display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; position:relative; z-index:1}
+.dash-foot button.plain{color:var(--accent-text); font-weight:600; gap:6px; display:inline-flex; align-items:center}
+.dash ol{list-style:none; position:relative; z-index:1}
+.crow{
+  display:grid; grid-template-columns:minmax(0,1fr) 120px 60px; gap:16px; align-items:center;
+  padding:12px 16px; border-top:1px solid var(--line); font-size:.875rem; border-radius:12px;
+  transition: background 0.2s;
+}
+.crow:hover, .crow.hot { background: var(--glass-bg); }
+.crow{ animation: rise-in 0.45s var(--spring) backwards; animation-delay: calc(var(--i, 0) * 50ms); }
+.crow .bar i{ transform-origin: left center; animation: bar-in 0.9s var(--smooth) backwards; animation-delay: calc(var(--i, 0) * 60ms + 200ms); }
+.crow .bar{height:8px; background:var(--line); border-radius:999px; overflow:hidden; box-shadow:inset 0 1px 3px rgba(0,0,0,0.1)}
+.crow .bar i{display:block; height:100%; background:linear-gradient(90deg, #38bdf8, #0ea5e9); border-radius:999px;}
+body.dark .crow .bar i { background: linear-gradient(90deg, #2dd4bf, #14b8a6); box-shadow: 0 0 8px var(--accent-glow); }
+.crow .pct{text-align:right; font-weight:700; font-family:var(--mono); font-size:.8125rem; color:var(--ink);}
+
+/* ---------- Empty & Skeleton ---------- */
+.empty{padding:48px 32px; display:flex; flex-direction:column; align-items:flex-start; gap:12px; position:relative; z-index:1;}
+.empty h3{font-size:1.25rem; font-weight:600; font-family:var(--display); color:var(--ink);}
+.empty p{max-width:65ch; font-size:.875rem; color:var(--muted);}
+.skel{background:var(--line); border-radius:16px; box-shadow:inset 0 2px 4px rgba(255,255,255,0.2);}
+
+/* ---------- Chain (Architectural Glass) ---------- */
+.chain{margin-top:48px}
+.chain-head{display:flex; flex-direction:column; gap:8px; margin-bottom:32px}
+.chain-head h2{font:600 1.5rem/1.25 var(--display); letter-spacing:-.02em; color:var(--ink);}
+
+.chain-map{
+  position:relative;
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+  gap:48px 32px; align-items:start;
+}
+.links{position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; z-index:0}
+
+.pcard{
+  z-index:1; min-width:0;
+  padding: 24px;
+  border-radius: 24px;
+  /* "backwards" fill: the entrance does not override the hover lift below (it used to) */
+  animation: rise-in 0.6s var(--spring) backwards;
+  animation-delay: calc(var(--i, 0) * 80ms);
+}
+.pcard::after{
+  content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; z-index:0;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), var(--accent-soft), transparent 70%);
+  opacity:0; transition: opacity 0.3s;
+}
+.pcard:hover::after{ opacity:1; }
+.pcard.dim{ opacity:0.55; }
+.pcard.hot{ box-shadow: 0 0 0 2px var(--accent-glow), var(--glass-shadow-hover); border-color: var(--accent); }
+.pcard:hover{ transform: translateY(-6px) scale(1.02); box-shadow: var(--glass-shadow-hover); border-color: var(--glass-border); }
+.pcard.open{ grid-column:span 2; background: var(--glass-bg-strong); border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow), var(--glass-shadow); }
+
+/* The delete × sits in its own corner. The title keeps clear of it (padding-right) and wraps,
+   so long names never run under the button. */
+.phead{position:relative; margin-bottom:16px; z-index:1; min-height:44px}
+.phead > button.icon-btn{position:absolute; top:-8px; right:-8px; z-index:2}
+.title-slot{min-width:0; padding-right:44px; display:flex; flex-direction:column; gap:6px}
+.title-slot > button.plain{font:600 1.15rem/1.3 var(--display); letter-spacing:-0.01em; color:var(--ink); padding:4px 8px; margin:0 -8px 0 -8px; border-radius:10px; text-align:left; text-decoration:none; display:block; max-width:100%; white-space:normal; overflow-wrap:anywhere; word-break:break-word}
+.title-slot > button.plain:hover:not(:disabled){ background: var(--glass-bg); text-decoration: none; }
+.title-slot input{min-height:44px; padding:4px 8px; font:600 1.05rem/1.3 var(--display); width:100%}
+.psum{display:flex; align-items:flex-end; justify-content:space-between; gap:8px; position:relative; z-index:1;}
+.psum .big{font:700 1.75rem/1 var(--display); letter-spacing:-.03em; color:var(--ink);}
+.psum .big small{font:500 .875rem/1.5 var(--sans); color:var(--muted); margin-left:4px;}
+.pcard .psum .icon{transition:transform 0.4s var(--spring); color:var(--muted);}
+.pcard.open .psum .icon{transform:rotate(180deg); color:var(--accent-text);}
+
+.pbody-shell{
+  max-height:0; overflow:hidden; opacity:0; transform:translateY(-10px); visibility:hidden;
+  transition: all 0.4s var(--spring), visibility 0s linear 0.4s;
+  position:relative; z-index:1;
+}
+.pbody{min-height:0; overflow:hidden; padding:20px 0 0; border-top:1px solid var(--line-strong); margin-top:16px;}
+.pcard.open .pbody-shell{max-height:2400px; opacity:1; transform:none; visibility:visible; transition: all 0.4s var(--spring), visibility 0s;}
+
+.add-process-card {
+  margin-top: 48px; padding: 24px;
+  background: var(--glass-bg);
+  border: 2px dashed var(--line-strong);
+  border-radius: 24px;
+  display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap;
+}
+.add-process-card .field-v { max-width: 320px; flex: 1; }
+
+.sect{margin-top:24px}
+.sect h4{font-size:.75rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; margin-bottom:12px; color:var(--muted);}
+.frow{
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding:10px 14px;
+  border-top:1px solid var(--line);
+  border-left:3px solid var(--line-strong);
+  border-radius:0 12px 12px 0;
+  background: var(--glass-bg);
+  margin-bottom:6px;
+  transition: all 0.2s var(--smooth);
+}
+.frow:hover { background: var(--glass-bg-hover); transform: translateX(4px); }
+.frow{ animation: row-in 0.35s var(--smooth) backwards; }
+.frow.output{ border-left-color:var(--accent); background: var(--accent-soft); }
+.frow .name{flex:1 1 120px; min-width:0; font-size:.875rem; font-weight:600; color:var(--ink); overflow-wrap:anywhere;}
+.frow .sub{flex:0 0 100%; font-size:.75rem; color:var(--muted); font-family:var(--mono); line-height:1.45; overflow-wrap:anywhere}
+.frow .sub.warn{color:var(--warn); font-family:var(--sans); font-weight:600}
+.frow .edit-line{flex:0 0 100%; display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding-top:6px}
+.frow .edit-line input{width:130px; min-height:44px}
+.mslot-btn{min-height:44px; padding:0 10px; gap:8px; color:var(--ink-soft); font-weight:500; font-family:var(--mono); font-size:.8125rem; background:none; box-shadow:none; border:0}
+.mslot-btn:hover:not(:disabled){transform:none; background:var(--glass-bg); text-decoration:none; box-shadow:none}
+.mslot-static{font-family:var(--mono); font-size:.8125rem; color:var(--ink-soft); padding:0 10px; min-height:44px; display:inline-flex; align-items:center}
+.em{min-width:70px; text-align:right; font-size:.8125rem; font-weight:700; font-family:var(--mono); color:var(--accent-text);}
+.addf{margin-top:16px; padding-top:16px; border-top:1px dashed var(--line-strong)}
+.total-row{
+  margin-top:24px; padding-top:20px; border-top:1px solid var(--line-strong);
+  text-align:right; font-size:.875rem; color:var(--ink-soft);
+}
+.total-row b{font:700 1.5rem/1.25 var(--display); color:var(--ink); letter-spacing:-.02em}
+.total-row .meta{display:block; margin-top:4px; text-transform:none; letter-spacing:0; font-size:.8125rem}
+
+/* ---------- Inventory ---------- */
+.inv{height:100%; display:flex; flex-direction:column; gap:16px}
+.inv-head{display:flex; align-items:center; justify-content:space-between; gap:8px}
+.inv-head h2{font-size:1.1rem; font-weight:600; font-family:var(--display); letter-spacing:-.01em; color:var(--ink);}
+.inv-head-r{display:flex; align-items:center; gap:8px}
+.inv-frame{
+  flex:1; min-height:0; overflow-y:auto; overflow-x:hidden;
+  border-radius:24px;
+  scrollbar-width:thin;
+  scrollbar-color:var(--line-strong) transparent;
+  scrollbar-gutter:stable;
+}
+.inv-frame::-webkit-scrollbar{width:8px}
+.inv-frame::-webkit-scrollbar-thumb{background:var(--line-strong); border-radius:4px;}
+.inv-frame ul{list-style:none; position:relative; z-index:1}
+.inv-item{display:flex; align-items:center; min-width:0; border-top:1px solid var(--line); position:relative; transition: all 0.2s var(--smooth); z-index:1;}
+.inv-item:first-child{border-top:0}
+.inv-item:hover { background: var(--glass-bg-hover); }
+.inv-main{
+  flex:1; min-width:0; display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
+  padding:14px 12px 14px 20px; min-height:64px; text-align:left; gap:6px; color: var(--ink);
+}
+.inv-main:hover:not(:disabled){transform:none; text-decoration:none}
+.inv-name{font-size:.875rem; font-weight:600; color:var(--ink); overflow-wrap:anywhere; line-height:1.3}
+.inv-sub{font-size:.75rem; color:var(--muted); overflow-wrap:anywhere; line-height:1.3; display:flex; gap:6px; align-items:center; flex-wrap:wrap}
+.inv-sub .mono{font-family:var(--mono); font-weight:500;}
+.inv-sub .source{font-family:var(--sans); font-style:italic}
+.inv-item button.icon-btn{width:44px; height:44px; margin-right:8px; flex-shrink:0}
+.inv-edit{border:1px solid var(--accent-text); border-radius:14px; padding:14px; margin:8px 0; background: var(--glass-bg-strong)}
+
+.combo{position:relative}
+.menu{
+  position:absolute; z-index:30; left:0; right:0; margin-top:8px; max-height:240px; overflow-y:auto;
+  background: var(--glass-bg-strong);
+  border:1px solid var(--glass-border);
+  border-radius:16px;
+  box-shadow: 0 24px 48px rgba(0,0,0,0.15), inset 0 1px 2px rgba(255,255,255,1);
+  backdrop-filter: blur(32px) saturate(200%);
+  animation: menu-in 0.3s var(--spring) both;
+  transform-origin:top center;
+  overflow-x:hidden;
+}
+body.dark .menu { box-shadow: 0 24px 48px rgba(0,0,0,0.5), inset 0 1px 2px rgba(255,255,255,0.1); }
+.menu button{
+  width:100%; justify-content:space-between; background:none; color:var(--ink);
+  border-radius:0; border-bottom:1px solid var(--line); font-weight:500;
+  white-space:normal; text-align:left; box-shadow:none; padding:12px 16px;
+}
+.menu button:hover:not(:disabled), .menu button:focus-visible{ background: var(--accent-soft); box-shadow:none; transform:none; color:var(--ink); outline-offset:-2px }
+.menu button .meta{font-family:var(--mono); text-transform:none; letter-spacing:0; font-weight:500; color:var(--muted); font-size:.75rem}
+
+/* ---------- Overlays ---------- */
+dialog{color:var(--ink)}
+dialog::backdrop{background:rgba(15, 23, 42, 0.3); backdrop-filter:blur(8px); animation:backdrop-in 0.3s}
+body.dark dialog::backdrop{background:rgba(0, 0, 0, 0.6);}
+dialog.drawer{
+  position:fixed; inset:0 0 0 auto; margin:0; width:min(460px,100vw); height:100dvh;
+  max-width:none; max-height:none; border:0; padding:0;
+  background: var(--glass-bg-strong);
+  border-left:1px solid var(--glass-border);
+  box-shadow:-24px 0 64px rgba(0,0,0,0.15);
+  backdrop-filter: var(--glass-blur);
+}
+dialog.drawer[open]{animation:slide-in 0.4s var(--spring) both}
+.drawer-in{display:flex; flex-direction:column; height:100%}
+.drawer-head{display:flex; align-items:center; justify-content:space-between; padding:16px 16px 16px 24px; border-bottom:1px solid var(--line-strong)}
+.drawer-head h2{font:600 1.25rem/1.25 var(--display); letter-spacing:-.02em}
+.drawer-body{padding:24px; overflow-y:auto; flex:1}
+
+dialog.confirm{
+  margin:auto; width:min(440px,calc(100vw - 32px)); border:1px solid var(--glass-border);
+  border-radius:24px; padding:0;
+  background: var(--glass-bg-strong);
+  box-shadow: 0 32px 80px rgba(0,0,0,0.2), inset 0 1px 2px rgba(255,255,255,1);
+  backdrop-filter: var(--glass-blur);
+}
+dialog.confirm[open]{animation:dialog-in 0.3s var(--spring) both}
+.confirm-in{padding:32px; display:flex; flex-direction:column; gap:20px}
+.confirm-in h2{font:600 1.35rem/1.25 var(--display); letter-spacing:-.02em}
+.confirm-in p{font-size:.875rem; color:var(--ink-soft); max-width:65ch}
+.confirm-in .actions{display:flex; gap:12px; justify-content:flex-end; flex-wrap:wrap}
+
+.notice{
+  position:fixed; left:24px; bottom:24px; right:24px; max-width:560px; z-index:150;
+  background: var(--glass-bg-strong);
+  border:1px solid var(--glass-border);
+  border-left:4px solid var(--danger-text);
+  border-radius:16px; padding:20px;
+  box-shadow: 0 24px 60px rgba(0,0,0,0.15), inset 0 1px 2px rgba(255,255,255,1);
+  backdrop-filter: var(--glass-blur);
+  display:flex; flex-direction:column; gap:12px; font-size:.875rem;
+  animation:notice-in 0.4s var(--spring) both;
+}
+.notice .detail{font-family:var(--mono); font-size:.75rem; color:var(--ink-soft); overflow-wrap:anywhere}
+.notice .actions{display:flex; gap:12px; flex-wrap:wrap}
+
+.banner{
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  padding:12px 16px; margin-bottom:20px;
+  background: var(--glass-bg);
+  border:1px solid var(--glass-border);
+  border-radius:14px; font-size:.875rem;
+}
+
+.footnote{
+  margin-top:64px; padding-top:24px; border-top:1px solid var(--line-strong);
+  display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap;
+}
+.footnote .motto{font:500 1rem/1.5 var(--display); color:var(--ink-soft)}
+
+/* ---------- Animations ---------- */
+@keyframes slide-in{from{transform:translateX(100%);opacity:0}to{transform:none;opacity:1}}
+@keyframes rise-in{from{opacity:0;transform:translateY(20px) scale(0.98)}to{opacity:1;transform:none}}
+@keyframes menu-in{from{opacity:0;transform:translateY(-10px) scale(0.98)}to{opacity:1;transform:none}}
+@keyframes dialog-in{from{opacity:0;transform:translateY(20px) scale(0.95)}to{opacity:1;transform:none}}
+@keyframes backdrop-in{from{opacity:0}to{opacity:1}}
+@keyframes notice-in{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}
+/* Connectors use pathLength="1", so the dash is 1 whatever the real length of the curve.
+   (A fixed dash of 1000px cut off any connector longer than that, e.g. when the panel is collapsed.) */
+@keyframes draw-line { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes row-in { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+@keyframes bar-in { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.draw-line-anim { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw-line 1.5s var(--smooth) forwards; }
+.arrow-anim { animation: fade-in 0.4s 1.4s backwards; }
+
+@media (prefers-reduced-motion:reduce){
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  .draw-line-anim { stroke-dasharray: none; stroke-dashoffset: 0; }
+  .arrow-anim { opacity: 1; animation: none; }
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1024px) {
+  .layout { grid-template-columns: 1fr; gap: 32px; }
+  .sidebar { position: static; height: auto; }
+  .pcard.open { grid-column: auto; }
+  .dash-total b { font-size: 2.5rem; }
+}
+@media (max-width: 768px) {
+  .shell { padding: 16px 16px 32px; }
+  .masthead { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .theme-toggle { margin-left: 0; margin-top: 12px; }
+  .project-bar { flex-direction: column; align-items: stretch; }
+  .project-bar .field-v { flex: 1 1 100%; }
+  .row2 { grid-template-columns: 1fr; }
+  .pcard { padding: 16px; }
+  .dash { padding: 24px; }
+  .dash-stats { flex-direction: column; gap: 12px; }
+  .dash-stats > span + span { border-left: none; padding-left: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+  .add-process-card { flex-direction: column; align-items: stretch; gap: 16px; }
+}
+</style>
+</head>
+<body>
+<div id="root"><p class="loading">Loading…</p></div>
+
+<script type="text/babel" data-presets="react">
+    const { useState, useEffect, useLayoutEffect, useCallback, useRef, useId, useMemo } = React;
+
+    /* ============================================================
+       API — same origin when the backend serves this page; otherwise localhost:8000.
+       ============================================================ */
+    // Same host the page was opened from (localhost or 127.0.0.1), so the browser sees one consistent address.
+    let API = window.LCA_API || (window.location.protocol.startsWith("http")
+      ? `${window.location.protocol}//${window.location.hostname}:8000/api`
+      : "http://localhost:8000/api");
+    const OPENED_FROM_FILE = window.location.protocol === "file:";
+
+    async function detectApi() {
+      if (window.LCA_API || !window.location.protocol.startsWith("http")) return;
+      try {
+        const r = await fetch("/api/health");
+        if (r.ok && (await r.json()).status === "ok") API = "/api";
+      } catch (e) { /* not served by the backend: keep the default address */ }
+    }
+
+    function errorText(body, res) {
+      const d = body && body.detail;
+      if (typeof d === "string") return d;
+      if (Array.isArray(d) && d.length) {
+        return d.map((x) => {
+          const field = (x.loc || []).filter((p) => p !== "body").join(".");
+          return field ? `${field}: ${x.msg}` : x.msg;
+        }).join("; ");
+      }
+      return res.statusText || `Request failed (${res.status})`;
+    }
+
+    async function api(path, opts) {
+      let res;
+      try {
+        res = await fetch(API + path, { headers: { "Content-Type": "application/json" }, ...opts });
+      } catch (e) {
+        // A browser reports "server not running" and "server refuses this page's address" the same way,
+        // so say both, and say where this page is compared with where the backend is.
+        const here = window.location.origin;
+        let apiOrigin = here;
+        try { apiOrigin = new URL(API, here).origin; } catch (u) { /* keep here */ }
+        const err = new Error(OPENED_FROM_FILE
+          ? "The browser blocked the request because this page was opened as a file. Open http://localhost:8000 instead."
+          : here !== apiOrigin
+            ? `This page is at ${here}, but it can't reach the backend at ${apiOrigin}. Start the backend, or open http://localhost:8000 instead. If the backend is running, its LCA_ALLOWED_ORIGINS setting may not allow ${here}.`
+            : `Can't reach the backend at ${API}. Is it running? Open http://localhost:8000 to use the copy the backend serves.`);
+        err.network = true;
+        throw err;
+      }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        const e = new Error(errorText(body, res));
+        e.status = res.status;
+        throw e;
+      }
+      return res.status === 204 ? null : res.json();
+    }
+
+    /* ---------- helpers ---------- */
+    const store = {
+      get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+      set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode: fine */ } },
+      del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+    };
+    const omit = (o, k) => { const n = { ...o }; delete n[k]; return n; };
+    const rule = {
+      text: (msg) => (v) => (String(v).trim() ? "" : msg),
+      num: (msg, gt) => (v) => {
+        const t = String(v).trim();
+        if (t === "" || !Number.isFinite(Number(t))) return msg;
+        if (gt !== undefined && Number(t) <= gt) return msg;
+        return "";
+      },
+    };
+    function fmt(n, d = 2) {
+      if (n === null || n === undefined || Number.isNaN(n)) return "–";
+      return Number(n).toLocaleString(undefined, { maximumFractionDigits: d });
+    }
+    // "" or anything that is not a finite number -> null
+    function num(s) {
+      const t = String(s === null || s === undefined ? "" : s).trim();
+      if (t === "") return null;
+      const n = Number(t);
+      return Number.isFinite(n) ? n : null;
+    }
+    const plural = (n, one, many) => (n === 1 ? one : (many || one + "s"));
+    // "12 kg · 5 L": amounts added up per unit, never across units
+    function sumByUnit(rows) {
+      const groups = new Map();
+      rows.forEach((r) => {
+        const key = (r.unit || "").trim().toLowerCase();
+        const g = groups.get(key) || { unit: (r.unit || "").trim(), total: 0 };
+        g.total += r.amount;
+        groups.set(key, g);
+      });
+      const parts = [...groups.values()].map((g) => `${fmt(g.total)} ${g.unit}`.trim());
+      return parts.length ? parts.join(" · ") : "–";
+    }
+    // Outputs of earlier processes that still have something left to take, with what
+    // is already claimed. Worked out from the project already loaded: no extra requests.
+    function chainSources(project, proc) {
+      const already = new Set(proc.flows.filter((f) => f.direction === "input" && f.source_flow_id).map((f) => f.source_flow_id));
+      const nAuto = {};
+      project.processes.forEach((p) => p.flows.forEach((f) => {
+        if (f.direction === "input" && f.source_flow_id && f.is_auto_output) nAuto[f.source_flow_id] = (nAuto[f.source_flow_id] || 0) + 1;
+      }));
+      const out = [];
+      project.processes.forEach((p) => {
+        if (p.order_index >= proc.order_index) return;
+        p.flows.forEach((f) => {
+          if (f.direction === "output" && !f.is_burdened && !already.has(f.id) && f.remaining > 1e-9 * Math.max(1, f.amount)) {
+            out.push({ ...f, nAuto: nAuto[f.id] || 0 });
+          }
+        });
+      });
+      return out;
+    }
+
+    function useMedia(q) {
+      const [m, setM] = useState(() => (window.matchMedia ? matchMedia(q).matches : false));
+      useEffect(() => {
+        if (!window.matchMedia) return undefined;
+        const mq = matchMedia(q); const f = () => setM(mq.matches);
+        mq.addEventListener("change", f); return () => mq.removeEventListener("change", f);
+      }, [q]);
+      return m;
+    }
+    function useDelayed(flag, ms) {
+      const [on, setOn] = useState(false);
+      useEffect(() => {
+        if (!flag) { setOn(false); return undefined; }
+        const t = setTimeout(() => setOn(true), ms); return () => clearTimeout(t);
+      }, [flag, ms]);
+      return on;
+    }
+    // Runs an action once at a time (a double click is ignored), and reports whether it is busy.
+    function useBusy() {
+      const [b, setB] = useState(false); const on = useRef(false);
+      const shown = useDelayed(b, 100);
+      const run = useCallback(async (fn) => {
+        if (on.current) return undefined;
+        on.current = true; setB(true);
+        try { return await fn(); } finally { on.current = false; setB(false); }
+      }, []);
+      return [shown, run];
+    }
+    // Keeps unsent text in localStorage so a reload does not lose it.
+    function useDraft(key, initial) {
+      const init = JSON.stringify(initial);
+      const [d0] = useState(() => { try { return JSON.parse(store.get(key)); } catch (e) { return null; } });
+      const had = !!d0 && JSON.stringify(d0.data) !== init;
+      const [val, setVal] = useState(had ? d0.data : initial);
+      const [restored, setRestored] = useState(had);
+      useEffect(() => {
+        const t = setTimeout(() => {
+          if (JSON.stringify(val) === init) store.del(key);
+          else store.set(key, JSON.stringify({ data: val, at: Date.now() }));
+        }, 500);
+        return () => clearTimeout(t);
+      }, [key, val]);
+      const clear = () => store.del(key);
+      const discard = () => { store.del(key); setVal(initial); setRestored(false); };
+      return { val, setVal, restored, discard, clear };
+    }
+    // Validation: messages per field; focuses the first bad field.
+    function useForm() {
+      const [errors, setErrors] = useState({}); const rootRef = useRef(null);
+      const check = (n, m) => setErrors((e) => (m ? { ...e, [n]: m } : omit(e, n)));
+      const clear = (n) => setErrors((e) => (e[n] ? omit(e, n) : e));
+      const validate = (rules) => {
+        const next = {}; Object.entries(rules).forEach(([k, m]) => { if (m) next[k] = m; });
+        setErrors(next);
+        if (Object.keys(next).length) {
+          setTimeout(() => {
+            const el = (rootRef.current || document).querySelector('[aria-invalid="true"]');
+            if (el) { el.focus(); if (el.scrollIntoView) el.scrollIntoView({ block: "nearest" }); }
+          }, 0);
+          return false;
+        }
+        return true;
+      };
+      return { errors, check, clear, validate, rootRef };
+    }
+    const bind = (f, name, val, set, rl) => ({
+      value: val,
+      onChange: (e) => { set(e.target.value); f.clear(name); },
+      onBlur: (e) => f.check(name, rl ? rl(e.target.value) : ""),
+    });
+
+    /* ---------- UI primitives ---------- */
+    const Svg = ({ d, size }) => (
+      <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={size ? { width: size, height: size } : undefined}><path d={d} /></svg>
+    );
+    const PlusIcon = () => <Svg d="M12 5v14M5 12h14" />;
+    const CloseIcon = () => <Svg d="M18 6L6 18M6 6l12 12" />;
+    const ChevronLeft = () => <Svg d="M15 18l-6-6 6-6" />;
+    const ChevronDown = () => <Svg d="M6 9l6 6 6-6" />;
+    const ChevronUp = () => <Svg d="M18 15l-6-6-6 6" />;
+    const Pencil = () => <Svg d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" size={14} />;
+    const SunIcon = () => <Svg d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />;
+    const MoonIcon = () => <Svg d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />;
+    const IconBtn = ({ label, danger, ...p }) => (
+      <button type="button" className={"icon-btn" + (danger ? " danger" : "")} aria-label={label} title={label} {...p} />
+    );
+    function LeafMark() {
+      return (
+        <svg viewBox="0 0 30 30" fill="none" aria-hidden="true">
+          <path d="M15 26C15 26 6 22 6 13C6 7 11 3 15 3C19 3 24 7 24 13C24 22 15 26 15 26Z" stroke="currentColor" strokeWidth="2.5" strokeLinejoin="round" />
+          <path d="M15 26V9" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+          <path d="M11 14L15 11L19 14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    }
+    function Field({ label, error, hint, children }) {
+      const gen = useId();
+      const id = (children.props && children.props.id) || gen;   // keep an id the caller chose
+      const child = React.cloneElement(children, {
+        id, "aria-invalid": error ? "true" : undefined,
+        "aria-describedby": error ? id + "-e" : hint ? id + "-h" : undefined,
+      });
+      return (
+        <div className="field-v">
+          <label htmlFor={id}>{label}</label>
+          {child}
+          {error ? <p id={id + "-e"} role="alert" className="field-err">{error}</p> : hint ? <p id={id + "-h"} className="meta">{hint}</p> : null}
+        </div>
+      );
+    }
+    function EmptyState({ title, body, children }) {
+      return (<section className="empty"><h3>{title}</h3><p>{body}</p><div className="inline">{children}</div></section>);
+    }
+    function Drawer({ title, onClose, children }) {
+      const ref = useRef(null); const tid = useId();
+      useEffect(() => {
+        const prev = document.activeElement;
+        if (ref.current && ref.current.showModal) ref.current.showModal();
+        return () => { if (prev && prev.focus) prev.focus(); };
+      }, []);
+      return (
+        <dialog ref={ref} className="drawer" aria-labelledby={tid}
+          onCancel={(e) => { e.preventDefault(); onClose(); }}
+          onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+          <div className="drawer-in">
+            <div className="drawer-head"><h2 id={tid}>{title}</h2><IconBtn label="Close panel" onClick={onClose}><CloseIcon /></IconBtn></div>
+            <div className="drawer-body">{children}</div>
+          </div>
+        </dialog>
+      );
+    }
+
+    const UI = React.createContext(null);
+    const useUI = () => React.useContext(UI);
+    function UIProvider({ children }) {
+      const [notice, setNotice] = useState(null);
+      const [dlg, setDlg] = useState(null);
+      const ref = useRef(null); const prev = useRef(null);
+      // message: what happened in plain words. err: the technical reason, shown small.
+      const notify = useCallback((message, err, retry) => {
+        setNotice({ message, detail: err && err.message ? err.message : "", retry });
+      }, []);
+      const ask = useCallback((o) => new Promise((res) => { prev.current = document.activeElement; setDlg({ ...o, res }); }), []);
+      useEffect(() => {
+        if (dlg && ref.current && ref.current.showModal && !ref.current.open) ref.current.showModal();
+      }, [dlg]);
+      const close = (v) => {
+        if (ref.current && ref.current.open && ref.current.close) ref.current.close();
+        const d = dlg; setDlg(null);
+        if (prev.current && prev.current.focus) prev.current.focus();
+        if (d) d.res(v);
+      };
+      return (
+        <UI.Provider value={{ notify, ask }}>
+          {children}
+          {dlg && (
+            <dialog ref={ref} className="confirm" aria-labelledby="cf-t"
+              onCancel={(e) => { e.preventDefault(); close(false); }}
+              onClick={(e) => { if (e.target === e.currentTarget) close(false); }}>
+              <div className="confirm-in">
+                <h2 id="cf-t">{dlg.title}</h2>
+                <p>{dlg.body}</p>
+                <div className="actions">
+                  <button type="button" className="ghost" autoFocus onClick={() => close(false)}>Cancel</button>
+                  <button type="button" className={dlg.danger === false ? "" : "destructive"} onClick={() => close(true)}>{dlg.confirmLabel}</button>
+                </div>
+              </div>
+            </dialog>
+          )}
+          {notice && (
+            <div className="notice" role="alert">
+              <span>{notice.message}</span>
+              {notice.detail && <span className="detail">{notice.detail}</span>}
+              <div className="actions">
+                {notice.retry && <button type="button" onClick={() => { const r = notice.retry; setNotice(null); r(); }}>Try again</button>}
+                <button type="button" className="ghost" onClick={() => { try { navigator.clipboard.writeText(JSON.stringify(notice)); } catch (e) { /* no clipboard */ } }}>Copy error details</button>
+                <button type="button" className="ghost" onClick={() => setNotice(null)}>Dismiss</button>
+              </div>
+            </div>
+          )}
+        </UI.Provider>
+      );
+    }
+
+    /* ---------- Inventory ---------- */
+    function InventorySearchBox({ onSelect, label, error }) {
+      const [query, setQuery] = useState(""); const [results, setResults] = useState([]);
+      const [loadedFor, setLoadedFor] = useState(""); const [open, setOpen] = useState(false);
+      const menuRef = useRef(null); const q = query.trim();
+      useEffect(() => {
+        if (!q) { setResults([]); setLoadedFor(""); return undefined; }
+        let live = true;                                   // ignore answers to an older query
+        const t = setTimeout(() => {
+          api(`/inventory?search=${encodeURIComponent(q)}`)
+            .then((r) => { if (live) { setResults(r); setLoadedFor(q); } })
+            .catch(() => {});
+        }, 200);
+        return () => { live = false; clearTimeout(t); };
+      }, [q]);
+      // Only offer "create" once the answer for what is typed has arrived (no false flash).
+      const settled = loadedFor === q;
+      const exact = settled && results.find((r) => r.name.toLowerCase() === q.toLowerCase());
+      const showMenu = open && !!q;
+      return (
+        <div className="combo" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
+          onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}>
+          <Field label={label} error={error}>
+            <input role="combobox" aria-expanded={showMenu} aria-autocomplete="list" placeholder="e.g. steam" autoComplete="off" value={query}
+              onChange={(e) => { setQuery(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" && menuRef.current) {
+                  e.preventDefault(); const first = menuRef.current.querySelector('[role="option"]'); if (first) first.focus();
+                }
+              }} />
+          </Field>
+          {showMenu && settled && (
+            <div className="menu" role="listbox" aria-label="Matching factors" ref={menuRef}>
+              {results.map((r) => (
+                <button type="button" key={r.id} role="option" aria-selected="false"
+                  onClick={() => { onSelect({ mode: "existing", id: r.id, name: r.name, unit: r.unit, factor: r.factor, factor_unit: r.factor_unit }); setQuery(r.name); setOpen(false); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.click(); } }}>
+                  {r.name}<span className="meta">{fmt(r.factor, 4)} {r.factor_unit}</span>
+                </button>
+              ))}
+              {!exact && (
+                <button type="button" role="option" aria-selected="false"
+                  onClick={() => { onSelect({ mode: "new", name: q }); setOpen(false); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.click(); } }}>
+                  Create factor “{q}”
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function InventoryPicker({ version, refreshKey, onEdit, onAdd, onChanged, onCollapse }) {
+      const { ask, notify } = useUI();
+      const [q, setQ] = useState(""); const [items, setItems] = useState(null);
+      const seq = useRef(0);
+      const refresh = useCallback(async () => {
+        const mine = ++seq.current;
+        try { const r = await api(`/inventory?search=${encodeURIComponent(q)}`); if (mine === seq.current) setItems(r); }
+        catch (e) { notify("We couldn’t load emission factors. Check your connection and try again.", e, refresh); }
+      }, [q, notify]);
+      useEffect(() => { const t = setTimeout(refresh, 200); return () => clearTimeout(t); }, [refresh, version, refreshKey]);
+      const isAuto = (r) => r.category === "process output";
+
+      const remove = async (r) => {
+        const label = r.name.trim() || "(blank name)";
+        if (!(await ask({ title: `Delete factor “${label}”?`, body: "It will be removed from your emission factors. This cannot be undone.", confirmLabel: "Delete factor" }))) return;
+        try { await api(`/inventory/${r.id}`, { method: "DELETE" }); }
+        catch (e) {
+          if (e.status !== 409) { notify("We couldn’t delete that factor. Try again.", e, () => remove(r)); return; }
+          if (!(await ask({ title: `Delete factor “${label}” anyway?`, body: `${e.message} Those flows keep their name and amount but lose this factor.`, confirmLabel: "Delete factor" }))) return;
+          try { await api(`/inventory/${r.id}?force=true`, { method: "DELETE" }); }
+          catch (e2) { notify("We couldn’t delete that factor. Try again.", e2); return; }
+        }
+        refresh(); if (onChanged) onChanged();
+      };
+
+      return (
+        <div className="inv">
+          <div className="inv-head">
+            <h2>Emission factors</h2>
+            <span className="inv-head-r">
+              <span className="meta">{items ? items.length : "…"}</span>
+              {onCollapse && <IconBtn label="Hide emission factors" aria-expanded="true" onClick={onCollapse}><ChevronRight /></IconBtn>}
+            </span>
+          </div>
+          <Field label="Search factors">
+            <input type="search" placeholder="e.g. electricity" value={q} onChange={(e) => setQ(e.target.value)} />
+          </Field>
+          <div className="inv-frame">
+            {items && items.length > 0 && (
+              <ul>
+                {items.map((r) => (
+                  <li className="inv-item" key={r.id}>
+                    <button type="button" className="plain inv-main" onClick={() => onEdit(r)} aria-label={`Edit ${r.name || "factor"}`}>
+                      <span className="inv-name">{r.name || "(blank)"}</span>
+                      <span className="inv-sub">
+                        <span className="mono">{fmt(r.factor, 4)} {r.factor_unit}</span>
+                        {isAuto(r) && <span className="source">· from process</span>}
+                      </span>
+                    </button>
+                    <IconBtn danger label={`Delete ${r.name || "factor"}`} onClick={() => remove(r)}><CloseIcon /></IconBtn>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {items && items.length === 0 && (q ? (
+              <EmptyState title={`No factors match “${q}”`} body="Try a broader term, or clear the search to see every factor.">
+                <button type="button" className="ghost" onClick={() => setQ("")}>Clear search</button>
+                <button type="button" onClick={onAdd}>Add factor</button>
+              </EmptyState>
+            ) : (
+              <EmptyState title="No emission factors yet" body="Factors turn amounts into CO₂-eq. Add one so your processes can use it.">
+                <button type="button" onClick={onAdd}>Add factor</button>
+              </EmptyState>
+            ))}
+            {!items && <div className="empty" aria-busy="true"><div className="skel" style={{ height: 16, width: "60%" }} /><div className="skel" style={{ height: 16, width: "80%" }} /></div>}
+          </div>
+          <button type="button" className="ghost" onClick={onAdd}><PlusIcon /> Add factor</button>
+        </div>
+      );
+    }
+    function ChevronRight() { return <Svg d="M9 18l6-6-6-6" />; }
+
+    function FactorDrawer({ item, onClose }) {
+      const { notify } = useUI();
+      const auto = !!item && item.category === "process output";
+      const lastUnit = store.get("carbon-lca:unit") || "kg";
+      const initial = item
+        ? { name: item.name, unit: item.unit, factor: String(item.factor), factor_unit: item.factor_unit }
+        : { name: "", unit: lastUnit, factor: "", factor_unit: `kg CO2-eq/${lastUnit}` };
+      const draft = useDraft(`draft:factor:${item ? item.id : "new"}`, initial);
+      const v = draft.val; const set = (k) => (x) => draft.setVal((d) => ({ ...d, [k]: x }));
+      const f = useForm(); const [busy, run] = useBusy();
+
+      const save = () => run(async () => {
+        const rules = { name: rule.text("Enter a name, like Steam (low pressure)")(v.name) };
+        if (!auto) {
+          rules.unit = rule.text("Enter a unit, like kg")(v.unit);
+          rules.factor = rule.num("Enter a factor, like 0.45")(v.factor);
+          rules.factor_unit = rule.text("Enter a factor unit, like kg CO2-eq/kg")(v.factor_unit);
+        }
+        if (!f.validate(rules)) return;
+        try {
+          if (item) {
+            await api(`/inventory/${item.id}`, { method: "PUT", body: JSON.stringify(auto
+              ? { name: v.name.trim(), unit: item.unit, factor: item.factor, factor_unit: item.factor_unit, category: item.category, source: item.source }
+              : { name: v.name.trim(), unit: v.unit.trim(), factor: parseFloat(v.factor), factor_unit: v.factor_unit.trim(), category: "custom", source: "user-edited" }) });
+          } else {
+            await api("/inventory", { method: "POST", body: JSON.stringify({ name: v.name.trim(), unit: v.unit.trim(), factor: parseFloat(v.factor), factor_unit: v.factor_unit.trim() }) });
+            store.set("carbon-lca:unit", v.unit.trim());
+          }
+          draft.clear(); onClose(true);
+        } catch (e) { notify("We couldn’t save this factor. Your changes are kept as a draft, so try again.", e, save); }
+      });
+
+      return (
+        <Drawer title={item ? "Edit factor" : "Add factor"} onClose={() => onClose(false)}>
+          <div className="stack" ref={f.rootRef}>
+            {draft.restored && (
+              <div className="banner"><span>Draft restored.</span><button type="button" className="ghost" onClick={draft.discard}>Discard draft</button></div>
+            )}
+            <Field label="Name" error={f.errors.name}><input autoFocus {...bind(f, "name", v.name, set("name"), rule.text("Enter a name, like Steam (low pressure)"))} /></Field>
+            {auto ? (
+              <p className="sec">This factor is calculated from the process that produces it, so only the name can change.</p>
+            ) : (
+              <>
+                <div className="row2">
+                  <Field label="Unit" error={f.errors.unit}><input placeholder="kg" {...bind(f, "unit", v.unit, set("unit"), rule.text("Enter a unit, like kg"))} /></Field>
+                  <Field label="Factor" error={f.errors.factor}><input type="number" inputMode="decimal" step="any" placeholder="0.45" {...bind(f, "factor", v.factor, set("factor"), rule.num("Enter a factor, like 0.45"))} /></Field>
+                </div>
+                <Field label="Factor unit" error={f.errors.factor_unit}><input placeholder="kg CO2-eq/kg" {...bind(f, "factor_unit", v.factor_unit, set("factor_unit"), rule.text("Enter a factor unit, like kg CO2-eq/kg"))} /></Field>
+              </>
+            )}
+            <div className="inline">
+              <button type="button" aria-busy={busy || undefined} onClick={save}>{busy ? "Saving…" : item ? "Save changes" : "Add factor"}</button>
+              <button type="button" className="ghost" onClick={() => onClose(false)}>Cancel</button>
+            </div>
+          </div>
+        </Drawer>
+      );
+    }
+
+    /* ---------- Flows ---------- */
+    // Input : from an earlier output (take what is left, or a fixed amount) or a factor from the inventory.
+    //         An inventory item keeps the unit its factor is priced in.
+    // Output: its amount (or the input mass the other outputs leave over). Its CO2 is allocated by mass:
+    //         (amount / total output mass) x process emission.
+    function AddFlowForm({ processId, direction, sources = [], inputSum = 0, outputSum = 0, typedOutputSum = 0,
+                           autoOutputCount = 0, processEmission = 0, refFlow = null, onAdded }) {
+      const { notify } = useUI();
+      const isIn = direction === "input";
+      const hasChain = isIn && sources.length > 0;
+      const [mode, setMode] = useState(hasChain ? "chain" : "new");
+      const [modeTouched, setModeTouched] = useState(false);
+      const [chainId, setChainId] = useState(hasChain ? String(sources[0].id) : "");
+      const [chainAmount, setChainAmount] = useState("");
+      const [selected, setSelected] = useState(null);
+      const [amount, setAmount] = useState(""); const [unit, setUnit] = useState("kg"); const [factor, setFactor] = useState("");
+      const [useRest, setUseRest] = useState(false); const [refProduct, setRefProduct] = useState(false);
+      const [err, setErr] = useState("");
+      const f = useForm(); const [busy, run] = useBusy();
+
+      const sourceKey = sources.map((s) => s.id).join(",");
+      useEffect(() => {
+        if (sources.length) {
+          if (!sources.some((s) => String(s.id) === chainId)) setChainId(String(sources[0].id));
+          if (!modeTouched && mode === "new" && !selected) setMode("chain");
+        } else if (mode === "chain") setMode("new");
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [sourceKey]);
+
+      const reset = () => { setSelected(null); setAmount(""); setUnit("kg"); setFactor(""); setUseRest(false); setRefProduct(false); setErr(""); };
+      const pickMode = (m) => { setMode(m); setModeTouched(true); setErr(""); };
+      const shownUnit = unit.trim() || "kg";
+
+      // --- take from an earlier output
+      const src = sources.find((s) => String(s.id) === chainId);
+      const takeTyped = num(chainAmount);
+      const takeValid = takeTyped !== null && takeTyped > 0;
+      const take = src ? (takeValid ? takeTyped : src.remaining / (src.nAuto + 1)) : 0;
+      const carry = src && src.factor !== null && src.factor !== undefined ? take * src.factor : 0;
+
+      // --- input preview
+      const amt = num(amount);
+      const inFactor = selected ? (selected.mode === "existing" ? selected.factor : num(factor)) : null;
+      const inAdds = isIn && selected && amt !== null && inFactor !== null ? amt * inFactor : null;
+
+      // --- output preview: (amount / total output mass) x process emission. An "rest" output takes the
+      //     input mass that the typed outputs leave over, shared by the rest outputs.
+      const restNow = Math.max(0, inputSum - typedOutputSum) / (autoOutputCount + 1);
+      const typedAfter = typedOutputSum + (!useRest && amt !== null && amt > 0 ? amt : 0);
+      const nAutoAfter = autoOutputCount + (useRest ? 1 : 0);
+      const autoTotal = nAutoAfter > 0 ? Math.max(0, inputSum - typedAfter) : 0;
+      const mine = useRest ? (nAutoAfter > 0 ? autoTotal / nAutoAfter : 0) : (amt !== null && amt > 0 ? amt : 0);
+      const outBase = typedAfter + autoTotal;
+      const outAlloc = !isIn && mine > 0 && outBase > 0 ? (mine / outBase) * processEmission : null;
+
+      const submitChain = () => run(async () => {
+        setErr("");
+        if (!src) { setErr("There is nothing left to take from an earlier output."); return; }
+        const body = { direction: "input", source_flow_id: src.id };
+        if (chainAmount.trim() !== "") {
+          if (!takeValid) { setErr("Enter an amount above 0, or leave it empty to take what is left."); return; }
+          if (takeTyped > src.remaining + 1e-9 * Math.max(1, src.amount)) { setErr(`Only ${fmt(src.remaining, 4)} ${src.unit} is left to take.`); return; }
+          body.amount = takeTyped;
+        }
+        try { await api(`/processes/${processId}/flows`, { method: "POST", body: JSON.stringify(body) }); setChainAmount(""); onAdded(); }
+        catch (e) { setErr(e.message); }
+      });
+
+      const submitNew = () => run(async () => {
+        setErr("");
+        if (!selected) { f.validate({ item: `Choose ${isIn ? "an input" : "an output"} from the list` }); return; }
+        const rules = { unit: rule.text("Enter a unit, like kg")(unit) };
+        if (isIn) {
+          rules.amount = rule.num("Enter an amount, like 2.5")(amount);
+          if (selected.mode === "new") rules.factor = rule.num("Enter an emission factor, like 0.5")(factor);
+        } else if (!useRest) rules.amount = rule.num("Enter an amount above 0, like 2.5", 0)(amount);
+        if (!f.validate(rules)) return;
+        const payload = { direction, is_reference_product: !isIn && refProduct };
+        if (selected.mode === "existing") payload.inventory_id = selected.id; else payload.new_inventory_name = selected.name;
+        if (isIn) {
+          payload.amount = parseFloat(amount);
+          payload.unit = selected.mode === "existing" ? selected.unit : unit.trim();
+          if (selected.mode === "new") payload.new_inventory_factor = parseFloat(factor);
+        } else {
+          payload.unit = unit.trim() || selected.unit || "kg";
+          if (!useRest) payload.amount = parseFloat(amount);
+        }
+        try {
+          await api(`/processes/${processId}/flows`, { method: "POST", body: JSON.stringify(payload) });
+          reset(); onAdded();
+        } catch (e) { setErr(e.message); }
+      });
+
+      const dirLabel = isIn ? "Input" : "Output";
+      return (
+        <div className="addf" ref={f.rootRef}>
+          {hasChain && (
+            <div className="inline" role="group" aria-label="Where this input comes from" style={{ marginBottom: 12 }}>
+              <button type="button" className="ghost" aria-pressed={mode === "chain"} onClick={() => pickMode("chain")}>Link earlier output</button>
+              <button type="button" className="ghost" aria-pressed={mode === "new"} onClick={() => pickMode("new")}>Pick from factors</button>
+            </div>
+          )}
+          {hasChain && mode === "chain" ? (
+            <div className="stack-sm">
+              <Field label="Earlier output">
+                <select value={chainId} onChange={(e) => { setChainId(e.target.value); setErr(""); }}>
+                  {sources.map((x) => <option key={x.id} value={String(x.id)}>{x.name} — {fmt(x.remaining)} of {fmt(x.amount)} {x.unit} left</option>)}
+                </select>
+              </Field>
+              <Field label="Amount to take" hint="Leave empty to take what is left">
+                <input type="number" inputMode="decimal" step="any" min="0" placeholder="All that's left" value={chainAmount}
+                  onChange={(e) => { setChainAmount(e.target.value); setErr(""); }} />
+              </Field>
+              {src && (
+                <p className="preview">
+                  Takes <b>{fmt(take)} {src.unit}</b>, carrying <b>{fmt(carry)} kg CO₂-eq</b> from that output.
+                </p>
+              )}
+              <button type="button" aria-busy={busy || undefined} onClick={submitChain} style={{ alignSelf: "flex-start" }}>{busy ? "Adding…" : "Add input"}</button>
+              {err && <p className="field-err" role="alert">{err}</p>}
+            </div>
+          ) : (
+            <div className="stack-sm">
+              {!selected ? (
+                <InventorySearchBox label={`${dirLabel} name`} error={f.errors.item}
+                  onSelect={(s) => { setSelected(s); setUnit(s.unit || "kg"); f.clear("item"); setErr(""); }} />
+              ) : (
+                <div className="frow" style={{ borderTop: 0, background: "transparent", paddingLeft: 0 }}>
+                  <span className="name">{selected.name}</span>
+                  {selected.mode === "new" && <span className="meta">new</span>}
+                  <IconBtn label="Clear selection" onClick={reset}><CloseIcon /></IconBtn>
+                </div>
+              )}
+              {selected && (
+                <>
+                  <div className="row2">
+                    <Field label="Amount" error={f.errors.amount}>
+                      <input type="number" inputMode="decimal" step="any" placeholder="2.5"
+                        disabled={!isIn && useRest}
+                        value={!isIn && useRest ? String(+restNow.toFixed(6)) : amount}
+                        onChange={(e) => { setAmount(e.target.value); f.clear("amount"); setErr(""); }}
+                        onBlur={(e) => f.check("amount", (isIn ? rule.num("Enter an amount, like 2.5") : rule.num("Enter an amount above 0, like 2.5", 0))(e.target.value))} />
+                    </Field>
+                    <Field label="Unit" error={f.errors.unit}>
+                      <input placeholder="kg" value={unit} disabled={isIn && selected.mode === "existing"}
+                        title={isIn && selected.mode === "existing" ? `This factor is priced per ${selected.unit}` : undefined}
+                        onChange={(e) => { setUnit(e.target.value); f.clear("unit"); }} />
+                    </Field>
+                  </div>
+                  {isIn && selected.mode === "new" && (
+                    <Field label="Emission factor" error={f.errors.factor} hint={`kg CO₂-eq per ${shownUnit}`}>
+                      <input type="number" inputMode="decimal" step="any" placeholder="0.5" value={factor}
+                        onChange={(e) => { setFactor(e.target.value); f.clear("factor"); }}
+                        onBlur={(e) => f.check("factor", rule.num("Enter an emission factor, like 0.5")(e.target.value))} />
+                    </Field>
+                  )}
+                  {isIn && inAdds !== null && <p className="preview">→ adds <b>{fmt(inAdds)} kg CO₂-eq</b></p>}
+                  {!isIn && (
+                    <>
+                      <label className="check"><input type="checkbox" checked={useRest} onChange={(e) => setUseRest(e.target.checked)} />
+                        <span>Use the input mass the other outputs don't cover ({fmt(restNow)}) and keep it updated</span></label>
+                      {outAlloc !== null && (
+                        <p className="preview">
+                          → (<b>{fmt(mine)}</b> ÷ <b>{fmt(outBase)}</b>) × <b>{fmt(processEmission)}</b> = <b>{fmt(outAlloc)} kg CO₂-eq</b>
+                          {" "}({fmt(processEmission / outBase, 3)} kg CO₂-eq per {shownUnit})
+                        </p>
+                      )}
+                      <label className="check"><input type="checkbox" checked={refProduct} onChange={(e) => setRefProduct(e.target.checked)} />
+                        <span>Main product{refFlow ? ` (replaces “${refFlow.name}”)` : ""}</span></label>
+                    </>
+                  )}
+                </>
+              )}
+              {selected && (
+                <button type="button" aria-busy={busy || undefined} onClick={submitNew} style={{ alignSelf: "flex-start" }}>{busy ? "Adding…" : `Add ${direction}`}</button>
+              )}
+              {err && <p className="field-err" role="alert">{err}</p>}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function FlowRow({ f, proc, onRemove, onChanged }) {
+      const isOutput = f.direction === "output";
+      const [editing, setEditing] = useState(false);
+      const [val, setVal] = useState("");
+      const [err, setErr] = useState("");
+      const [busy, run] = useBusy();
+
+      const start = () => { setVal(String(+Number(f.amount).toFixed(6))); setErr(""); setEditing(true); };
+      const cancel = () => { setEditing(false); setErr(""); };
+      const send = (body) => run(async () => {
+        try { await api(`/flows/${f.id}`, { method: "PUT", body: JSON.stringify(body) }); setEditing(false); setErr(""); onChanged(); }
+        catch (e) { setErr(e.message); }
+      });
+      const save = () => {
+        const a = num(val);
+        if (a === null || (isOutput ? a <= 0 : a < 0)) { setErr(isOutput ? "Enter an amount above 0, like 2.5." : "Enter an amount, 0 or more, like 2.5."); return; }
+        send({ amount: a });
+      };
+
+      const tooltip = isOutput
+        ? (f.is_auto_output ? "Auto: the input mass the other outputs don't cover." : "A typed amount.")
+        : (f.is_carried ? (f.is_auto_output ? "Takes whatever is left of that output." : "A fixed amount taken from that output.") : "");
+      const sub = [];
+      if (f.is_carried) {
+        sub.push(<span key="c" className="sub">↳ carries {fmt(f.emission)} kg CO₂-eq from the earlier output{f.factor !== null && f.factor !== undefined ? ` · ${fmt(f.factor, 3)} ${f.factor_unit}` : ""}</span>);
+      }
+      if (isOutput && f.share !== null && f.share !== undefined && proc && proc.allocation_base > 0) {
+        sub.push(<span key="s" className="sub">({fmt(f.amount)} ÷ {fmt(proc.allocation_base)}) × {fmt(proc.process_emission)} kg CO₂-eq</span>);
+      }
+      if (isOutput && f.factor !== null && f.factor !== undefined) {
+        sub.push(<span key="f" className="sub">→ {fmt(f.factor, 3)} {f.factor_unit}</span>);
+      }
+      if (isOutput && f.used_by > 0) {
+        sub.push(f.over_consumed
+          ? <span key="w" className="sub warn">⚠ the inputs taking this claim more than {fmt(f.amount)} {f.unit}; they are scaled down</span>
+          : <span key="u" className="sub">↳ {fmt(f.consumed)} of {fmt(f.amount)} {f.unit} taken by {f.used_by} {plural(f.used_by, "input")}</span>);
+      }
+      if (isOutput && f.is_auto_output && f.used_by === 0) {
+        sub.push(<span key="a" className="sub">auto: the input mass the other outputs don't cover</span>);
+      }
+
+      return (
+        <div className={"frow " + f.direction} title={tooltip || undefined}>
+          <span className="name">{f.name}{isOutput && f.is_reference_product && <span className="meta"> · main product</span>}</span>
+          {editing ? null : (
+            <button type="button" className="mslot-btn" onClick={start} aria-label={`Edit amount of ${f.name}: ${fmt(f.amount)} ${f.unit}`} title="Edit amount">
+              {fmt(f.amount)} {f.unit}{f.is_auto_output ? " · auto" : ""} <Pencil />
+            </button>
+          )}
+          <span className="em">{isOutput || f.is_carried || (f.factor !== null && f.factor !== undefined) ? fmt(f.emission) : "–"}</span>
+          <IconBtn danger label={`Remove ${f.name}`} onClick={() => onRemove(f)}><CloseIcon /></IconBtn>
+          {sub}
+          {editing && (
+            <div className="edit-line">
+              <input type="number" inputMode="decimal" step="any" autoFocus aria-label={`New amount for ${f.name} in ${f.unit}`} aria-invalid={err ? "true" : undefined}
+                value={val} onChange={(e) => { setVal(e.target.value); setErr(""); }}
+                onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") cancel(); }} />
+              <span className="meta">{f.unit}</span>
+              <button type="button" aria-busy={busy || undefined} onClick={save}>{busy ? "Saving…" : "Save"}</button>
+              <button type="button" className="ghost" onClick={cancel}>Cancel</button>
+              {isOutput && !f.is_auto_output && (
+                <button type="button" className="ghost" disabled={busy} onClick={() => send({ is_auto_output: true })}>Use the rest of the input mass</button>
+              )}
+              {f.is_carried && !f.is_auto_output && (
+                <button type="button" className="ghost" disabled={busy} onClick={() => send({ is_auto_output: true })}>Take what's left</button>
+              )}
+              {err && <p className="field-err" role="alert" style={{ flex: "0 0 100%" }}>{err}</p>}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    /* ============================================================
+       Motion and interaction helpers
+       ============================================================ */
+    function useReducedMotion() {
+      const [r, setR] = useState(() => !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches));
+      useEffect(() => {
+        if (!window.matchMedia) return undefined;
+        const mq = matchMedia("(prefers-reduced-motion: reduce)");
+        const f = () => setR(mq.matches);
+        mq.addEventListener("change", f); return () => mq.removeEventListener("change", f);
+      }, []);
+      return r;
+    }
+    // Eases a number from its last shown value to the new one. With reduced motion it jumps.
+    function useTween(target, ms = 650) {
+      const reduced = useReducedMotion();
+      const [v, setV] = useState(target);
+      const shown = useRef(target);
+      useEffect(() => {
+        if (reduced || !Number.isFinite(target) || !Number.isFinite(shown.current) || shown.current === target) {
+          shown.current = target; setV(target); return undefined;
+        }
+        const from = shown.current; const t0 = performance.now(); let raf;
+        const step = (now) => {
+          const p = Math.min(1, (now - t0) / ms);
+          const cur = from + (target - from) * (1 - Math.pow(1 - p, 3));   // ease-out cubic
+          shown.current = cur; setV(cur);
+          if (p < 1) raf = requestAnimationFrame(step);
+        };
+        raf = requestAnimationFrame(step);
+        return () => { cancelAnimationFrame(raf); shown.current = target; };
+      }, [target, reduced, ms]);
+      return v;
+    }
+    function Num({ value, d = 2 }) {
+      const v = useTween(value);
+      return <>{value === null || value === undefined ? "–" : fmt(v, d)}</>;
+    }
+    // Enter / Space press a control that is not a native button.
+    const onActivate = (fn) => (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); }
+    };
+
+    function ProcessCard({ process, index, sources, refFlow, onChanged, share, open, hot, dimmed, onToggle, onHover }) {
+      const { ask, notify } = useUI();
+      const reduced = useReducedMotion();
+      const [renaming, setRenaming] = useState(false); const [name, setName] = useState(process.name);
+      const closing = useRef(false); const bodyId = useId();
+      const inputs = process.flows.filter((f) => f.direction === "input");
+      const outputs = process.flows.filter((f) => f.direction === "output");
+      const products = outputs.filter((f) => !f.is_burdened);
+      const inputSum = inputs.reduce((s, f) => s + f.amount, 0);
+      const outputSum = products.reduce((s, f) => s + f.amount, 0);
+      const typedOutputSum = products.filter((f) => !f.is_auto_output).reduce((s, f) => s + f.amount, 0);
+      const autoOutputCount = products.filter((f) => f.is_auto_output).length;
+      useEffect(() => { setName(process.name); }, [process.name]);
+
+      const removeFlow = async (f) => {
+        const n = f.used_by || 0;
+        const body = n > 0
+          ? `Its output feeds ${n} ${plural(n, "input")} in later processes; ${n > 1 ? "those inputs" : "that input"} will be removed too.`
+          : `It will no longer count toward “${process.name}”.`;
+        if (!(await ask({ title: `Remove ${f.direction} “${f.name}”?`, body, confirmLabel: `Remove ${f.direction}` }))) return;
+        try { await api(`/flows/${f.id}`, { method: "DELETE" }); onChanged(); }
+        catch (e) { notify(`We couldn’t remove that ${f.direction}. Try again.`, e, () => removeFlow(f)); }
+      };
+      const removeProcess = async () => {
+        const n = outputs.reduce((s, f) => s + (f.used_by || 0), 0);
+        const extra = n > 0 ? ` Its outputs feed ${n} ${plural(n, "input")} in later processes; ${n > 1 ? "those" : "that"} will be removed too.` : "";
+        if (!(await ask({ title: `Delete process “${process.name}”?`, body: `This removes its ${process.flows.length} inputs and outputs. This cannot be undone.${extra}`, confirmLabel: "Delete process" }))) return;
+        try { await api(`/processes/${process.id}`, { method: "DELETE" }); onChanged(); }
+        catch (e) { notify("We couldn’t delete that process. Try again.", e, removeProcess); }
+      };
+      const startRename = () => { closing.current = false; setName(process.name); setRenaming(true); };
+      const endRename = (save) => {
+        if (closing.current) return; closing.current = true; setRenaming(false);
+        const n = name.trim();
+        if (save && !n) { setName(process.name); notify("Enter a process name, like Crystalliser (CZ-1)."); return; }
+        if (!save || n === process.name) { setName(process.name); return; }
+        api(`/processes/${process.id}`, { method: "PUT", body: JSON.stringify({ name: n }) })
+          .then(() => onChanged())
+          .catch((e) => { setName(process.name); notify("We couldn’t rename that process. Try again.", e); });
+      };
+      // The glow follows the pointer across the card (skipped with reduced motion).
+      const glow = (e) => {
+        if (reduced) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty("--mx", `${e.clientX - r.left}px`);
+        e.currentTarget.style.setProperty("--my", `${e.clientY - r.top}px`);
+      };
+
+      return (
+        <div className={"pcard" + (open ? " open" : "") + (hot ? " hot" : "") + (dimmed ? " dim" : "")}
+          data-card data-pid={process.id} style={{ "--share": share, "--i": index }}
+          onPointerEnter={() => onHover(process.id)}
+          onPointerLeave={() => onHover(null)}
+          onPointerMove={glow}
+          onFocus={(e) => { if (e.target.matches && e.target.matches(".title-slot button")) onHover(process.id); }}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) onHover(null); }}
+          onDoubleClick={(e) => { if (!renaming && !e.target.closest("input,select,button,label")) onToggle(); }}>
+          <div className="phead">
+            <div className="title-slot">
+              {renaming ? (
+                <input autoFocus aria-label="Process name" value={name} onChange={(e) => setName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") endRename(true); if (e.key === "Escape") endRename(false); }}
+                  onBlur={() => endRename(true)} />
+              ) : (
+                <button type="button" className="plain" onClick={startRename} aria-label={`Rename process ${process.name}`}>{process.name}</button>
+              )}
+            </div>
+            <IconBtn danger label={`Delete process ${process.name}`} onClick={removeProcess}><CloseIcon /></IconBtn>
+          </div>
+          <div className="psum">
+            <div>
+              <div className="meta">{inputs.length} {plural(inputs.length, "input")} · {outputs.length} {plural(outputs.length, "output")}</div>
+              <div className="big"><Num value={process.process_emission} /> <small>kg CO₂-eq</small></div>
+            </div>
+            <IconBtn label={open ? `Close ${process.name}` : `Open ${process.name}`} aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
+              {open ? <ChevronUp /> : <ChevronDown />}
+            </IconBtn>
+          </div>
+          <div className="pbody-shell" inert={open ? undefined : ""}>
+            <div className="pbody" id={bodyId}>
+              <div className="sect">
+                <h4>Inputs</h4>
+                {inputs.map((f) => <FlowRow key={f.id} f={f} proc={process} onRemove={removeFlow} onChanged={onChanged} />)}
+                <AddFlowForm processId={process.id} direction="input" sources={sources} onAdded={onChanged} />
+              </div>
+              <div className="sect">
+                <h4>Outputs</h4>
+                {outputs.map((f) => <FlowRow key={f.id} f={f} proc={process} onRemove={removeFlow} onChanged={onChanged} />)}
+                <AddFlowForm processId={process.id} direction="output" inputSum={inputSum} outputSum={outputSum}
+                  typedOutputSum={typedOutputSum} autoOutputCount={autoOutputCount}
+                  processEmission={process.process_emission} refFlow={refFlow} onAdded={onChanged} />
+              </div>
+              <div className="total-row">
+                <b>{fmt(process.process_emission)}</b> kg CO₂-eq
+                {process.carried_emission > 0 && <span className="meta">{fmt(process.carried_emission)} carried in · {fmt(process.direct_emission)} added here</span>}
+              </div>
+              <button type="button" className="quiet" onClick={removeProcess} style={{ marginTop: 16 }}>Delete process</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ---------- Dashboard ---------- */
+    // Share-bar segments and breakdown rows are controls: hover or focus highlights the step in
+    // the chain, and a click opens it and scrolls to it.
+    function Dashboard({ project, hotId, onHover, onPick }) {
+      const [all, setAll] = useState(false);
+      const listId = useId();
+      const pct = (id) => project.process_contribution_pct[id] || 0;
+      const ranked = [...project.processes].sort((a, b) => pct(b.id) - pct(a.id));
+      const top = ranked.filter((p) => pct(p.id) > 0).slice(0, 2);
+      const shares = ranked.filter((p) => pct(p.id) > 0);
+      const rawInputs = []; const finalOutputs = [];
+      project.processes.forEach((p) => p.flows.forEach((f) => {
+        if (f.direction === "input" && !f.is_carried) rawInputs.push({ unit: f.unit, amount: f.amount });
+        if (f.direction === "output" && !f.is_burdened) {
+          const left = f.amount - (f.consumed || 0);
+          if (left > 1e-9) finalOutputs.push({ unit: f.unit, amount: left });
+        }
+      }));
+      if (ranked.length === 0) {
+        return (
+          <section className="panel" aria-label="Footprint summary">
+            <EmptyState title="No processes yet" body="Add a process and its inputs to see the footprint and which step emits the most.">
+              <button type="button" onClick={() => { const el = document.getElementById("new-process"); if (el) el.focus(); }}>Add process</button>
+            </EmptyState>
+          </section>
+        );
+      }
+      return (
+        <section className="panel dash" aria-label="Footprint summary">
+          <div className="dash-row">
+            <div className="dash-total">
+              <h2>Total footprint</h2>
+              <b><Num value={project.total_emission} /></b>
+              <span>kg CO₂-eq, each process counted once</span>
+              {project.emission_per_reference_unit !== null && project.emission_per_reference_unit !== undefined && (
+                <span className="meta" style={{ textTransform: "none", letterSpacing: 0, marginTop: 4 }}>
+                  {fmt(project.emission_per_reference_unit)} kg CO₂-eq per {project.reference_unit} of main product
+                </span>
+              )}
+            </div>
+            <div className="dash-stats">
+              <span>Processes<b>{project.processes.length}</b></span>
+              <span>Raw inputs<b className="multi">{sumByUnit(rawInputs)}</b></span>
+              <span>Final outputs<b className="multi">{sumByUnit(finalOutputs)}</b></span>
+            </div>
+          </div>
+          <div className="share-bar" role="group" aria-label="Share of the footprint by process. Select a step to open it.">
+            {shares.map((p, i) => (
+              <span key={p.id} role="button" tabIndex={0} className={"seg" + (hotId === p.id ? " hot" : "")}
+                aria-label={`${p.name}: ${fmt(pct(p.id), 1)}% of the footprint. Open this step.`}
+                title={`${p.name}: ${fmt(pct(p.id), 1)}%`}
+                onPointerEnter={() => onHover(p.id)} onPointerLeave={() => onHover(null)}
+                onFocus={() => onHover(p.id)} onBlur={() => onHover(null)}
+                onClick={() => onPick(p.id)} onKeyDown={onActivate(() => onPick(p.id))}
+                style={{ width: `${pct(p.id)}%`, opacity: Math.max(0.4, 1 - i * 0.15), "--i": i }} />
+            ))}
+          </div>
+          <div className="dash-foot">
+            <span className="meta">
+              {top.map((p) => `${p.name} ${fmt(pct(p.id), 1)}%`).join(" · ")}
+              {shares.length > 2 && " · + more"}
+            </span>
+            <button type="button" className="plain" aria-expanded={all} aria-controls={listId} onClick={() => setAll((v) => !v)}>
+              {all ? "Hide breakdown" : `Show all ${ranked.length}`} {all ? <ChevronUp /> : <ChevronDown />}
+            </button>
+          </div>
+          <ol id={listId} hidden={!all}>
+            {ranked.map((p, i) => (
+              <li className={"crow" + (hotId === p.id ? " hot" : "")} key={p.id} style={{ "--i": i }}
+                onPointerEnter={() => onHover(p.id)} onPointerLeave={() => onHover(null)}>
+                <span>{p.name}</span>
+                <div className="bar" aria-hidden="true"><i style={{ width: `${pct(p.id)}%`, "--i": i }} /></div>
+                <span className="pct">{fmt(pct(p.id), 1)}%</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      );
+    }
+
+    /* ---------- Chain ---------- */
+    function ProcessChain({ project, projectId, onChanged, open, setOpen, hotId, onHover, focusReq }) {
+      const { notify } = useUI();
+      const reduced = useReducedMotion();
+      const boxRef = useRef(null); const measureRef = useRef(null);
+      const [links, setLinks] = useState([]);
+      const draft = useDraft("draft:new-process", ""); const f = useForm(); const [busy, run] = useBusy();
+      const procs = project.processes;
+      const hotIdx = procs.findIndex((p) => p.id === hotId);
+      const share = (id) => (project.process_contribution_pct && project.process_contribution_pct[id]) || 0;
+      const toggle = (id) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+      const refFlow = useMemo(() => {
+        for (const p of project.processes) for (const x of p.flows) if (x.direction === "output" && x.is_reference_product) return x;
+        return null;
+      }, [project]);
+
+      const measure = () => {
+        const box = boxRef.current; if (!box) return;
+        const bb = box.getBoundingClientRect();
+        const r = [...box.querySelectorAll(".pcard")].map((el) => {
+          const x = el.getBoundingClientRect();
+          return { l: Math.round(x.left - bb.left), r: Math.round(x.right - bb.left), t: Math.round(x.top - bb.top), b: Math.round(x.bottom - bb.top) };
+        });
+        const rowBottom = (i) => Math.max(...r.filter((q) => Math.abs(q.t - r[i].t) < 8).map((q) => q.b));
+        const out = [];
+        for (let i = 0; i < r.length - 1; i++) {
+          const a = r[i], c = r[i + 1];
+          const sameRow = a.t < c.b && c.t < a.b;
+          if (sameRow) {
+            const rowTop = Math.max(a.t, c.t);
+            const y = Math.round(rowTop + (Math.min(a.b, c.b) - rowTop) / 2);
+            out.push({ d: `M${a.r} ${y}H${c.l - 12}`, head: `${c.l - 12},${y - 6} ${c.l},${y} ${c.l - 12},${y + 6}` });
+          } else {
+            const x1 = Math.round((a.l + a.r) / 2), x2 = Math.round((c.l + c.r) / 2), yA = rowBottom(i), yB = c.t - 12, yM = Math.round((yA + c.t) / 2);
+            out.push({ d: `M${x1} ${a.b}V${yA}C${x1} ${yM} ${x2} ${yM} ${x2} ${yB}`, head: `${x2 - 6},${yB} ${x2},${c.t} ${x2 + 6},${yB}` });
+          }
+        }
+        setLinks((prev) => (JSON.stringify(prev) === JSON.stringify(out) ? prev : out));
+      };
+      measureRef.current = measure;
+      useLayoutEffect(() => { measure(); });
+      useEffect(() => {
+        const box = boxRef.current; if (!box || !window.ResizeObserver) return undefined;
+        const ro = new ResizeObserver(() => measureRef.current());
+        ro.observe(box); box.querySelectorAll(".pcard").forEach((el) => ro.observe(el));
+        const onR = () => measureRef.current(); window.addEventListener("resize", onR);
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(onR);
+        return () => { ro.disconnect(); window.removeEventListener("resize", onR); };
+      }, [procs.length]);
+
+      // A step picked in the dashboard: scroll to it and open its keyboard focus.
+      useEffect(() => {
+        if (!focusReq || !boxRef.current) return;
+        const el = boxRef.current.querySelector(`[data-pid="${focusReq.id}"]`);
+        if (!el) return;
+        if (el.scrollIntoView) el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center", inline: "center" });
+        const b = el.querySelector(".title-slot button"); if (b) b.focus({ preventScroll: true });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [focusReq]);
+
+      // Left / Right arrows move focus along the chain.
+      const onMapKey = (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        const cards = [...boxRef.current.querySelectorAll(".pcard")];
+        const here = e.target.closest ? e.target.closest(".pcard") : null;
+        if (!here) return;
+        const j = cards.indexOf(here) + (e.key === "ArrowRight" ? 1 : -1);
+        if (j < 0 || j >= cards.length) return;
+        e.preventDefault();
+        const b = cards[j].querySelector(".title-slot button"); if (b) b.focus();
+      };
+
+      const create = () => run(async () => {
+        if (!f.validate({ name: rule.text("Enter a process name, like Crystalliser (CZ-1)")(draft.val) })) return;
+        try {
+          await api(`/projects/${projectId}/processes`, { method: "POST", body: JSON.stringify({ name: draft.val.trim() }) });
+          draft.setVal(""); onChanged();
+        } catch (e) { notify("We couldn’t add that process. Your text is kept, so try again.", e, create); }
+      });
+
+      return (
+        <section className="chain" aria-labelledby="chain-h">
+          <div className="chain-head">
+            <h2 id="chain-h">Process chain</h2>
+            <span className="meta">Each step feeds the next. Thicker lines mean a bigger share of the footprint. Hover a step to follow its links; use ← → to move between steps.</span>
+          </div>
+          <div className="chain-map" ref={boxRef} onKeyDown={onMapKey}>
+            <svg className="links" aria-hidden="true">
+              {links.map((p, i) => {
+                const hot = hotIdx >= 0 && (i === hotIdx - 1 || i === hotIdx);
+                const faint = hotIdx >= 0 && !hot;
+                return (
+                  <g key={i}>
+                    <path d={p.d} pathLength="1" fill="none" stroke="var(--accent)" strokeLinecap="round" className="draw-line-anim"
+                      style={{ strokeWidth: hot ? 5 : 3, opacity: faint ? 0.3 : 1, transition: "stroke-width .3s, opacity .3s", filter: "drop-shadow(0 0 4px var(--accent-glow))" }} />
+                    <polygon points={p.head} fill="var(--accent)" className="arrow-anim"
+                      style={{ opacity: faint ? 0.3 : undefined, transition: "opacity .3s" }} />
+                  </g>
+                );
+              })}
+            </svg>
+            {procs.map((p, i) => (
+              <ProcessCard key={p.id} index={i} process={p} sources={chainSources(project, p)} refFlow={refFlow} onChanged={onChanged}
+                share={share(p.id)} open={open.has(p.id)} hot={hotId === p.id} dimmed={hotIdx >= 0 && i !== hotIdx}
+                onToggle={() => toggle(p.id)} onHover={onHover} />
+            ))}
+          </div>
+          <div className="add-process-card" ref={f.rootRef}>
+            <Field label="Add a new process" error={f.errors.name}>
+              <input id="new-process" placeholder="e.g. Crystalliser (CZ-1)"
+                {...bind(f, "name", draft.val, draft.setVal, rule.text("Enter a process name, like Crystalliser (CZ-1)"))}
+                onKeyDown={(e) => { if (e.key === "Enter") create(); }} />
+            </Field>
+            <button type="button" aria-busy={busy || undefined} onClick={create}><PlusIcon /> {busy ? "Adding…" : "Add process"}</button>
+          </div>
+        </section>
+      );
+    }
+
+    function Skeleton() {
+      return (
+        <div aria-busy="true" aria-label="Loading project">
+          <div className="panel" style={{ padding: 24 }}>
+            <div className="skel" style={{ height: 40, width: 280, marginBottom: 20 }} />
+            <div className="skel" style={{ height: 14 }} />
+          </div>
+          <div className="chain-map" style={{ marginTop: 40 }}>
+            {[0, 1, 2, 3].map((i) => <div key={i} className="skel" style={{ height: 150 }} />)}
+          </div>
+        </div>
+      );
+    }
+
+    /* ---------- App ---------- */
+    function Inner() {
+      const { ask, notify } = useUI();
+      const narrow = useMedia("(max-width: 767.98px)");
+      const [ready, setReady] = useState(false);
+      const [projects, setProjects] = useState([]); const [projectId, setProjectId] = useState(null);
+      const [project, setProject] = useState(null); const [loaded, setLoaded] = useState(false);
+      const [factorForm, setFactorForm] = useState(null); const [listOpen, setListOpen] = useState(false);
+      const [invVersion, setInvVersion] = useState(0);
+      const [openIds, setOpenIds] = useState(() => new Set());   // process cards that are open
+      const [hotId, setHotId] = useState(null);                  // the step under the pointer or keyboard focus
+      const [focusReq, setFocusReq] = useState(null);            // a step picked in the dashboard: scroll to it
+      const [factorsOpen, setFactorsOpen] = useState(() => store.get("carbon-lca:factors") !== "0");
+      const setFactors = (v) => { setFactorsOpen(v); store.set("carbon-lca:factors", v ? "1" : "0"); };
+      const draft = useDraft("draft:new-project", ""); const pf = useForm();
+      const [creating, runCreate] = useBusy();
+      const showSkel = useDelayed(!!projectId && !project, 100);
+      const [isDark, setIsDark] = useState(() => store.get("carbon-lca:theme") === "dark");
+      const loadSeq = useRef(0);
+
+      useEffect(() => {
+        if (isDark) document.body.classList.add("dark"); else document.body.classList.remove("dark");
+        store.set("carbon-lca:theme", isDark ? "dark" : "light");
+      }, [isDark]);
+      useEffect(() => { detectApi().then(() => setReady(true)); }, []);
+
+      const loadProjects = useCallback(async (preferId) => {
+        try {
+          const ps = await api("/projects"); setProjects(ps); setLoaded(true);
+          setProjectId((cur) => {
+            const want = preferId || cur || parseInt(store.get("carbon-lca:project"));
+            return ps.some((p) => p.id === want) ? want : ps[0] ? ps[0].id : null;
+          });
+        } catch (e) { setLoaded(true); notify("We couldn’t load your projects. Check that the server is running, then try again.", e, () => loadProjects()); }
+      }, [notify]);
+      // Answers can arrive out of order: only the newest request may update the screen.
+      const loadProject = useCallback(() => {
+        if (!projectId) { setProject(null); return; }
+        const mine = ++loadSeq.current;
+        api(`/projects/${projectId}`)
+          .then((p) => { if (mine === loadSeq.current) setProject(p); })
+          .catch((e) => { if (mine === loadSeq.current) notify("We couldn’t load this project. Try again.", e, loadProject); });
+      }, [projectId, notify]);
+
+      useEffect(() => { if (ready) loadProjects(); }, [ready]);
+      useEffect(() => { if (projectId) store.set("carbon-lca:project", String(projectId)); setProject(null); setHotId(null); }, [projectId]);
+      useEffect(() => { if (ready) loadProject(); }, [ready, loadProject]);
+
+      const createProject = () => runCreate(async () => {
+        if (!pf.validate({ name: rule.text("Enter a project name, like Xylitol")(draft.val) })) return;
+        try {
+          const p = await api("/projects", { method: "POST", body: JSON.stringify({ name: draft.val.trim() }) });
+          draft.setVal(""); await loadProjects(p.id);
+        } catch (e) { notify("We couldn’t create the project. Your text is kept, so try again.", e, createProject); }
+      });
+      const deleteProject = async () => {
+        const cur = projects.find((p) => p.id === projectId); const n = cur ? cur.name : "this project";
+        const count = project ? project.processes.length : 0;
+        if (!(await ask({ title: `Delete project “${n}”?`, body: `This permanently removes ${count} ${plural(count, "process", "processes")} and their flows. This cannot be undone.`, confirmLabel: "Delete project" }))) return;
+        try {
+          await api(`/projects/${projectId}`, { method: "DELETE" });
+          setProject(null);
+          const rest = await api("/projects"); setProjects(rest); setProjectId(rest.length ? rest[0].id : null);
+        } catch (e) { notify("We couldn’t delete the project. Try again.", e, deleteProject); }
+      };
+      const closeFactor = (saved) => {
+        setFactorForm(null);
+        if (saved) { setInvVersion((v) => v + 1); loadProject(); }
+        if (narrow) setListOpen(true);
+      };
+      const picker = (
+        <InventoryPicker version={invVersion} refreshKey={project}
+          onEdit={(item) => { setListOpen(false); setFactorForm({ item }); }}
+          onAdd={() => { setListOpen(false); setFactorForm({ item: null }); }}
+          onChanged={loadProject} onCollapse={narrow ? undefined : () => setFactors(false)} />
+      );
+
+      return (
+        <div className="shell">
+          <a className="skip" href="#main">Skip to main content</a>
+          <header className="masthead">
+            <h1 className="wordmark"><LeafMark />Carbon LCA</h1>
+            <span className="tagline">Carbon footprint, process by process</span>
+            <button type="button" className="ghost theme-toggle" onClick={() => setIsDark(!isDark)} aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"} aria-pressed={isDark}>
+              {isDark ? <SunIcon /> : <MoonIcon />}
+            </button>
+          </header>
+          <main id="main" className="page" tabIndex={-1}>
+            <div className="project-bar" ref={pf.rootRef}>
+              {projects.length > 0 && (
+                <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
+                  <Field label="Project">
+                    <select value={projectId || ""} onChange={(e) => setProjectId(parseInt(e.target.value))}>
+                      {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                  </Field>
+                  {projectId && (
+                    <button type="button" className="ghost del-proj-btn" onClick={deleteProject} aria-label="Delete current project" data-tooltip="Delete current project">
+                      <CloseIcon />
+                    </button>
+                  )}
+                </div>
+              )}
+              <Field label="New project name" error={pf.errors.name}>
+                <input id="new-project-name" placeholder="e.g. Xylitol"
+                  {...bind(pf, "name", draft.val, draft.setVal, rule.text("Enter a project name, like Xylitol"))}
+                  onKeyDown={(e) => { if (e.key === "Enter") createProject(); }} />
+              </Field>
+              <button type="button" className="ghost" aria-busy={creating || undefined} onClick={createProject}><PlusIcon /> {creating ? "Creating…" : "Create project"}</button>
+              <span className="spacer" />
+              {narrow && projectId && <button type="button" className="ghost" onClick={() => setListOpen(true)}>Edit emission factors</button>}
+            </div>
+
+            {loaded && !projectId && (
+              <section className="panel">
+                <EmptyState title="No projects yet" body="Create a project to model a process chain and see its carbon footprint.">
+                  <button type="button" onClick={() => { const el = document.getElementById("new-project-name"); if (el) el.focus(); }}>Create project</button>
+                </EmptyState>
+              </section>
+            )}
+
+            {projectId && (
+              <div className={"layout" + (factorsOpen || narrow ? "" : " rail")}>
+                <div>
+                  {project ? (
+                    <>
+                      <Dashboard project={project} hotId={hotId} onHover={setHotId}
+                        onPick={(id) => { setOpenIds((st) => new Set(st).add(id)); setFocusReq({ id, n: Date.now() }); }} />
+                      <ProcessChain project={project} projectId={projectId} onChanged={loadProject}
+                        open={openIds} setOpen={setOpenIds} hotId={hotId} onHover={setHotId} focusReq={focusReq} />
+                    </>
+                  ) : showSkel ? <Skeleton /> : null}
+                </div>
+                {!narrow && (
+                  <aside className={"sidebar" + (factorsOpen ? "" : " is-rail")} aria-label="Emission factors">
+                    {factorsOpen ? picker : (
+                      <button type="button" className="ghost rail-btn" aria-expanded="false" onClick={() => setFactors(true)} aria-label="Show emission factors" data-tooltip="Show emission factors">
+                        <ChevronLeft />
+                      </button>
+                    )}
+                  </aside>
+                )}
+              </div>
+            )}
+
+            <footer className="footnote">
+              <span className="motto">Factors are editable. Check them against your own data.</span>
+              <span className="meta">Carbon LCA · kg CO₂-eq</span>
+            </footer>
+          </main>
+
+          {narrow && listOpen && <Drawer title="Emission factors" onClose={() => setListOpen(false)}>{picker}</Drawer>}
+          {factorForm && <FactorDrawer item={factorForm.item} onClose={closeFactor} />}
+        </div>
+      );
+    }
+
+    function Root() {
+      return <UIProvider><Inner /></UIProvider>;
+    }
+    ReactDOM.createRoot(document.getElementById("root")).render(<Root />);
+
+</script>
+</body>
+</html>
