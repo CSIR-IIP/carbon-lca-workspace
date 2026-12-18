@@ -34,6 +34,14 @@ The Firebase Spark plan supports Authentication (email/password) and Firestore w
 
 The calculation port was compared against the original Python engine for all four supplied projects. The returned project details matched with zero differences in the tested fields.
 
+## Emission-factor inventories
+
+The shared `emissionFactors` collection stores Main Inventory entries with `ownerUid: null` and private Personal Inventory entries with `ownerUid` set to the Firebase user ID. All EF records use the Excel columns `Method`, `Category`, `Indicator`, `Activity UUID_Product UUID`, `Activity Name`, `Geography`, `Reference Product Name`, `Reference Product Unit`, `Reference Product Amount`, and `kg CO2-Eq`. Reference product amounts may be signed as in LCA source datasets, but must be non-zero; `factor` is calculated as `kgCo2Eq / referenceProductAmount`. Legacy `name`, `unit`, and `factor` records are normalized on read.
+
+Workers see only their Personal Inventory tab. Both roles can select Main or Personal factors from the process input picker. A newly entered process EF is saved to the creator's Personal Inventory, and process flows keep a complete EF snapshot and source label. Admins can manage Main and Personal factors; users manage their own Personal factors, including individual deletion or clearing the scoped inventory. Clearing removes managed factors and detaches their process inputs; calculated process outputs are retained. Bulk imports deduplicate against the selected inventory and within the file using the activity/product UUID when present, then write in Firestore-safe batches; records with different UUIDs remain distinct. EF records are reference data and are never decremented by process use. Inventory `.xlsx` / `.xls` / `.csv` import and `.xlsx` export, plus process `.xlsx` export, are handled in the frontend.
+
+Firestore rules allow active users to read Main factors because the current Spark-plan app loads picker records directly from Firestore; rules restrict Main writes to administrators and Personal records to their owner. The UI/API does not expose Main browsing outside process selection, but Firestore cannot distinguish a picker request from a direct client query. Preventing direct Main reads requires moving the picker read behind a trusted backend/Cloud Function, which is not part of this no-Cloud-Functions deployment.
+
 ## Important account migration detail
 
 The original app stores usernames and scrypt password hashes in SQLite. Firebase Authentication does not accept these existing hashes as Firebase passwords. **Existing passwords cannot be carried across automatically.**
@@ -81,7 +89,8 @@ npx firebase-tools deploy --only firestore:rules
 
 The rules in `firestore.rules` implement:
 - signed-in and active account checks
-- administrator-only inventory management and user management
+- administrator-only Main Inventory management and user management
+- owner-only Personal Inventory reads and writes
 - owner-only project/process/flow access for workers
 - private ownership of generated process-output factors
 - controlled counter increments for numeric record IDs

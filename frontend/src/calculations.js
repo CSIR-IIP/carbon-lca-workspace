@@ -4,6 +4,12 @@
 export const AUTO_CATEGORY = 'process output';
 export const AUTO_SOURCE = 'calculated from process';
 export const KEPT_SOURCE = 'kept after producer was removed';
+export const MAX_EMISSION_FACTOR = 1e12;
+
+export function isValidEmissionFactor(value) {
+  const factor = Number(value);
+  return Number.isFinite(factor) && Math.abs(factor) <= MAX_EMISSION_FACTOR;
+}
 
 export function cleanName(value, what = 'Name') {
   const name = String(value ?? '').trim();
@@ -22,6 +28,60 @@ export function cleanUnit(value) {
 export const normUnit = (unit) => String(unit ?? '').trim().toLowerCase();
 export const factorUnitFor = (unit) => `kg CO2-eq/${unit}`;
 export const tolerance = (value) => 1e-9 * Math.max(1, Math.abs(Number(value) || 0));
+
+const LEGACY_INVENTORY_CATEGORIES = new Set([
+  'custom', 'energy', 'feedstock', 'chemical', 'utility', 'transport', 'waste',
+  'general', AUTO_CATEGORY,
+]);
+
+export function normalizeEmissionFactor(item = {}) {
+  const legacyCategory = LEGACY_INVENTORY_CATEGORIES.has(item.category) ? item.category : '';
+  const rawReferenceProductAmount = item.referenceProductAmount ?? item.reference_product_amount ?? 1;
+  const referenceProductAmount = String(rawReferenceProductAmount).trim() ? Number(rawReferenceProductAmount) : 1;
+  const hasValidReferenceProductAmount = Number.isFinite(referenceProductAmount) && referenceProductAmount !== 0;
+  const rawValue = item.kgCo2Eq ?? item.kg_co2_eq;
+  const factor = rawValue == null
+    ? Number(item.factor ?? 0)
+    : Number(rawValue) / (hasValidReferenceProductAmount ? referenceProductAmount : 1);
+  const unit = item.referenceProductUnit || item.reference_product_unit || item.unit || 'kg';
+  return {
+    ...item,
+    method: item.method || '',
+    category: legacyCategory ? '' : (item.category || ''),
+    inventory_category: item.inventory_category || legacyCategory || 'custom',
+    activityUuidProductUuid: item.activityUuidProductUuid || item.activity_uuid_product_uuid || '',
+    activityName: item.activityName || item.activity_name || item.name || '',
+    geography: item.geography || '',
+    referenceProductName: item.referenceProductName || item.reference_product_name || item.name || '',
+    referenceProductUnit: unit,
+    referenceProductAmount: hasValidReferenceProductAmount ? referenceProductAmount : 1,
+    kgCo2Eq: rawValue == null ? Number(item.factor ?? 0) : Number(rawValue),
+    name: item.name || item.activityName || item.activity_name || item.referenceProductName || item.reference_product_name || '',
+    unit,
+    factor,
+    factor_unit: item.factor_unit || factorUnitFor(unit),
+  };
+}
+
+export function emissionFactorKey(item) {
+  const normalize = (value) => String(value ?? '').trim().toLowerCase();
+  return JSON.stringify([
+    normalize(item.activityUuidProductUuid || item.activity_uuid_product_uuid),
+    normalize(item.activityName || item.activity_name || item.name),
+    normalize(item.method),
+    normalize(item.category || item.ef_category),
+    normalize(item.indicator),
+    normalize(item.geography),
+    normalize(item.referenceProductName || item.reference_product_name || item.name),
+    normalize(item.referenceProductUnit || item.reference_product_unit || item.unit),
+    Number(item.referenceProductAmount ?? item.reference_product_amount ?? 1),
+    Number(item.kgCo2Eq ?? item.kg_co2_eq ?? item.factor ?? 0),
+  ]);
+}
+
+export function sameEmissionFactor(left, right) {
+  return emissionFactorKey(left) === emissionFactorKey(right);
+}
 
 export function evaluateProject(project) {
   const calc = {
@@ -136,7 +196,7 @@ export function evaluateProject(project) {
       fc.overConsumed = fc.fixedTaken > fc.amount + tolerance(fc.amount);
       produced.set(output.id, fc);
       const inventory = output.inventory;
-      if (inventory && inventory.category === AUTO_CATEGORY && fc.factor != null) {
+      if (inventory && (inventory.inventory_category || inventory.category) === AUTO_CATEGORY && fc.factor != null) {
         derived.set(inventory.id, fc.factor);
         calc.autoItems.set(inventory.id, { factor: fc.factor, unit: output.unit });
       }
@@ -178,6 +238,8 @@ export function flowToOut(flow, calc) {
     factor_unit: fc.factorUnit,
     emission: fc.emission,
     share: fc.share,
+    emission_factor: flow.inventory ? normalizeEmissionFactor(flow.inventory) : null,
+    emission_factor_source: flow.inventory_source || flow.inventory?.inventory_source || null,
   };
 }
 

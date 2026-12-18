@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildProjectDetail, evaluateProject } from './calculations.js';
+import { buildProjectDetail, evaluateProject, isValidEmissionFactor } from './calculations.js';
+
+test('allows large finite emission factors while rejecting out-of-range values', () => {
+  assert.equal(isValidEmissionFactor(19286460241.19669), true);
+  assert.equal(isValidEmissionFactor(1e12), true);
+  assert.equal(isValidEmissionFactor(1e12 + 1), false);
+  assert.equal(isValidEmissionFactor(Number.POSITIVE_INFINITY), false);
+});
 
 test('mass allocation matches the original process allocation rule', () => {
   const project = {
@@ -82,4 +89,34 @@ test('chained inputs carry emissions forward without double-counting the project
   assert.equal(result.processes[1].carried_emission, 4);
   assert.equal(result.processes[1].process_emission, 4);
   assert.equal(result.emission_per_reference_unit, 2);
+});
+
+test('full-schema emission factors calculate from the reference amount without depletion', () => {
+  const factor = {
+    id: 8,
+    name: 'Product A',
+    activityName: 'Chemical production',
+    referenceProductName: 'Product A',
+    referenceProductUnit: 'kg',
+    referenceProductAmount: 2,
+    kgCo2Eq: 4.5,
+    factor: 2.25,
+    factor_unit: 'kg CO2-eq/kg',
+    inventory_category: 'custom',
+  };
+  const project = {
+    id: 3,
+    processes: [{
+      id: 1,
+      order_index: 1,
+      flows: [{
+        id: 31, direction: 'input', amount: 3, unit: 'kg', inventory_id: 8,
+        is_burdened: true, is_auto_output: false, inventory: factor,
+      }],
+    }],
+  };
+  const result = evaluateProject(project);
+  assert.equal(result.flows.get(31).emission, 6.75);
+  assert.equal(factor.kgCo2Eq, 4.5);
+  assert.equal(factor.factor, 2.25);
 });

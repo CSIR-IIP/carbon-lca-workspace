@@ -82,35 +82,58 @@ service cloud.firestore {
 
     match /emissionFactors/{factorId} {
       allow read: if activeUser()
-        && (resource.data.ownerUid == null || resource.data.ownerUid == request.auth.uid || isAdmin());
-      allow create: if isAdmin()
+        && (resource.data.ownerUid == null || resource.data.ownerUid == request.auth.uid);
+      allow create: if (isAdmin()
+        && request.resource.data.ownerUid == null
+        && request.resource.data.inventory_category != 'process output')
         || (activeUser()
           && request.resource.data.ownerUid == request.auth.uid
-          && request.resource.data.category in ['custom', 'process output']);
+          && (request.resource.data.inventory_category in ['custom', 'process output']
+            || request.resource.data.category in ['custom', 'process output']));
       // Workers may update only calculated values on their own generated outputs.
-      allow update: if isAdmin()
+      allow update: if (isAdmin()
+          && resource.data.ownerUid == null
+          && request.resource.data.ownerUid == null)
         || (owns(resource.data)
-          && resource.data.category == 'process output'
+          && (resource.data.inventory_category == 'process output' || resource.data.category == 'process output')
           && request.resource.data.ownerUid == resource.data.ownerUid
-          && request.resource.data.category == resource.data.category
           && request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly(['factor', 'unit', 'factor_unit', 'source']))
+              .hasOnly(['factor', 'unit', 'factor_unit', 'source', 'kgCo2Eq', 'referenceProductUnit', 'referenceProductAmount']))
         || (owns(resource.data)
-          && resource.data.category == 'process output'
-          && request.resource.data.category == 'custom'
-          && request.resource.data.ownerUid == null
+          && (resource.data.inventory_category == 'process output' || resource.data.category == 'process output')
+          && request.resource.data.inventory_category == 'custom'
+          && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.diff(resource.data).affectedKeys()
-              .hasOnly(['category', 'source', 'ownerUid']));
-      allow delete: if isAdmin()
-        || (owns(resource.data) && resource.data.category == 'process output');
+              .hasOnly(['inventory_category', 'source']));
+      allow update: if isAdmin()
+        && resource.data.ownerUid != null
+        && (resource.data.inventory_category == 'process output' || resource.data.category == 'process output')
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['factor', 'unit', 'factor_unit', 'source', 'kgCo2Eq', 'referenceProductUnit', 'referenceProductAmount']);
+      allow update: if owns(resource.data)
+        && (resource.data.inventory_category == 'custom' || resource.data.category == 'custom')
+        && request.resource.data.inventory_category == 'custom'
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if (isAdmin() && resource.data.ownerUid == null)
+        || (owns(resource.data)
+          && (resource.data.inventory_category == 'process output'
+            || resource.data.inventory_category == 'custom'
+            || resource.data.category in ['custom', 'process output']));
     }
 
     match /counters/{collectionName} {
       allow get: if activeUser();
       allow list: if false;
-      allow create: if activeUser() && request.resource.data.nextId == 2;
+      allow create: if activeUser()
+        && request.resource.data.keys().hasOnly(['nextId'])
+        && request.resource.data.nextId is int
+        && request.resource.data.nextId >= 2
+        && request.resource.data.nextId <= 451;
       allow update: if activeUser()
-        && request.resource.data.nextId == resource.data.nextId + 1
+        && request.resource.data.nextId is int
+        && request.resource.data.nextId > resource.data.nextId
+        && request.resource.data.nextId <= resource.data.nextId + 450
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextId']);
       allow delete: if false;
     }

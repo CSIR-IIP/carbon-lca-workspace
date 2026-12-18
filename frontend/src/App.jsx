@@ -33,6 +33,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { api, formatCompact, formatNumber, json, sumByUnit } from './api.js';
+import { exportInventory, exportProcess, importedFactorPayload, parseEmissionFactorFile } from './efInventory.js';
 
 const pageVariants = {
   initial: { opacity: 0, y: 14, filter: 'blur(7px)' },
@@ -137,7 +138,10 @@ function SearchSelect({ label, items, value, onChange, placeholder = 'Type to se
   const [open, setOpen] = useState(false);
   const selected = items.find((item) => String(item.id) === String(value));
   const needle = query.trim().toLowerCase();
-  const shown = items.filter((item) => !needle || item.name.toLowerCase().includes(needle)).slice(0, 50);
+  const labelFor = (item) => item.activityName
+    ? `${item.activityName} — ${item.referenceProductName || item.name} (${item.geography || '—'})`
+    : item.name;
+  const shown = items.filter((item) => !needle || `${item.name} ${item.activityName} ${item.referenceProductName} ${item.geography} ${item.activityUuidProductUuid} ${item.method} ${item.category} ${item.indicator}`.toLowerCase().includes(needle)).slice(0, 50);
   const listId = useRef(`ss-${Math.random().toString(36).slice(2, 8)}`).current;
   return (
     <div className="field search-select">
@@ -150,7 +154,7 @@ function SearchSelect({ label, items, value, onChange, placeholder = 'Type to se
         aria-autocomplete="list"
         autoComplete="off"
         autoFocus
-        value={open ? query : (selected?.name || query)}
+        value={open ? query : (selected ? labelFor(selected) : query)}
         placeholder={selected ? '' : placeholder}
         onFocus={() => { setOpen(true); setQuery(''); }}
         onChange={(event) => { setQuery(event.target.value); setOpen(true); if (value) onChange(''); }}
@@ -164,7 +168,9 @@ function SearchSelect({ label, items, value, onChange, placeholder = 'Type to se
         <ul className="search-select-list" id={listId} role="listbox">
           {shown.map((item) => (
             <li key={item.id} role="option" aria-selected={String(item.id) === String(value)}>
-              <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(String(item.id)); setOpen(false); setQuery(''); }}>{item.name}</button>
+              <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(String(item.id)); setOpen(false); setQuery(''); }}>
+                {labelFor(item)}<small>{item.inventory_source} · {formatNumber(item.kgCo2Eq, 5)} kg CO2-Eq</small>
+              </button>
             </li>
           ))}
           {!shown.length && <li className="search-select-empty">{emptyText}</li>}
@@ -304,7 +310,7 @@ function TopBar({ view, setView, onSearch, theme, onToggleTheme, role, onLogout,
   const nav = [
     { id: 'processes', label: 'Process chain', icon: FlowArrow },
     { id: 'overview', label: 'Overview', icon: SquaresFour },
-    ...(role === 'admin' ? [{ id: 'inventory', label: 'Inventory', icon: Database }] : []),
+    { id: 'inventory', label: 'Inventory', icon: Database },
   ];
   return (
     <header className="topbar">
@@ -586,7 +592,27 @@ function FlowLine({ flow, onUpdate, onDelete, canUnselectAllocation = true }) {
         <div className="flow-meta">
           <span>{flow.is_auto_output ? 'Auto amount' : `${formatNumber(flow.amount)} ${flow.unit}`}</span>
           {flow.is_carried && <span>Embodied impact carried forward</span>}
+          {flow.emission_factor && <span>{flow.emission_factor.method || flow.emission_factor.category || 'Emission factor'} · {flow.emission_factor.geography || 'Global'} · {flow.emission_factor_source || 'Inventory'}</span>}
         </div>
+        {flow.emission_factor && (
+          <details className="flow-ef-details">
+            <summary>Full emission-factor record</summary>
+            <dl>
+              <div><dt>Method</dt><dd>{flow.emission_factor.method || '—'}</dd></div>
+              <div><dt>Category</dt><dd>{flow.emission_factor.category || '—'}</dd></div>
+              <div><dt>Indicator</dt><dd>{flow.emission_factor.indicator || '—'}</dd></div>
+              <div><dt>Activity UUID_Product UUID</dt><dd>{flow.emission_factor.activityUuidProductUuid || '—'}</dd></div>
+              <div><dt>Activity Name</dt><dd>{flow.emission_factor.activityName || flow.name}</dd></div>
+              <div><dt>Geography</dt><dd>{flow.emission_factor.geography || '—'}</dd></div>
+              <div><dt>Reference Product Name</dt><dd>{flow.emission_factor.referenceProductName || flow.name}</dd></div>
+              <div><dt>Reference Product Unit</dt><dd>{flow.emission_factor.referenceProductUnit || flow.unit}</dd></div>
+              <div><dt>Reference Product Amount</dt><dd>{flow.emission_factor.referenceProductAmount}</dd></div>
+              <div><dt>kg CO2-Eq</dt><dd>{formatNumber(flow.emission_factor.kgCo2Eq, 7)}</dd></div>
+              <div><dt>Source</dt><dd>{flow.emission_factor_source || 'Inventory'}</dd></div>
+              <div><dt>Calculated for this input</dt><dd>{formatNumber(flow.emission, 7)} kg CO2-Eq</dd></div>
+            </dl>
+          </details>
+        )}
         {isOutput && !flow.is_burdened && (
           <label className="switch-row allocation-toggle output-allocation-toggle">
             <input
@@ -964,53 +990,138 @@ function Overview({ project, stats, onPickProcess, onSetView, onCreateProject })
   );
 }
 
-function InventoryPage({ inventory, selectedItem, onAdd, onEdit, onDelete, busy }) {
-  const [query, setQuery] = useState(selectedItem?.name || '');
+function InventoryPage({ inventory, selectedItem, onAdd, onEdit, onDelete, onDeleteAll, onImport, busy, isAdmin, scope, onScopeChange }) {
+  const pageSize = 100;
+  const [query, setQuery] = useState(selectedItem?.activityName || selectedItem?.name || '');
   const [category, setCategory] = useState('all');
-  useEffect(() => { if (selectedItem) setQuery(selectedItem.name); }, [selectedItem]);
-  const categories = useMemo(() => ['all', ...new Set(inventory.map((item) => item.category || 'general').sort())], [inventory]);
+  const [zeroFactorOnly, setZeroFactorOnly] = useState(false);
+  const [page, setPage] = useState(0);
+  const [pageInput, setPageInput] = useState(String(page + 1));
+  const [importError, setImportError] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const inputRef = useRef(null);
+  useEffect(() => { if (selectedItem) setQuery(selectedItem.activityName || selectedItem.name); }, [selectedItem]);
+  useEffect(() => { setPage(0); }, [query, category, zeroFactorOnly]);
+  const categories = useMemo(() => ['all', ...new Set(inventory.map((item) => item.category || item.inventory_category || 'general').sort())], [inventory]);
   const filtered = useMemo(() => inventory.filter((item) => {
-    const matchesQuery = `${item.name} ${item.category} ${item.source} ${item.unit}`.toLowerCase().includes(query.toLowerCase());
-    return matchesQuery && (category === 'all' || item.category === category);
-  }), [inventory, query, category]);
-  const needsReview = inventory.filter((item) => item.factor === 0 && item.category !== 'process output').length;
+    const matchesQuery = `${item.name} ${item.activityName} ${item.referenceProductName} ${item.geography} ${item.category} ${item.method} ${item.indicator} ${item.source} ${item.unit}`.toLowerCase().includes(query.toLowerCase());
+    const itemCategory = item.category || item.inventory_category || 'general';
+    const needsReview = item.factor === 0 && item.inventory_category !== 'process output';
+    return matchesQuery && (category === 'all' || itemCategory === category) && (!zeroFactorOnly || needsReview);
+  }), [inventory, query, category, zeroFactorOnly]);
+  const pageCount = Math.ceil(filtered.length / pageSize);
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1));
+  useEffect(() => { setPageInput(String(currentPage + 1)); }, [currentPage]);
+  const visibleItems = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const firstVisible = filtered.length ? currentPage * pageSize + 1 : 0;
+  const lastVisible = Math.min((currentPage + 1) * pageSize, filtered.length);
+  const needsReview = inventory.filter((item) => item.factor === 0 && item.inventory_category !== 'process output').length;
+  const deletableCount = inventory.filter((item) => item.inventory_category !== 'process output' && item.category !== 'process output').length;
+  const goToPage = (event) => {
+    event.preventDefault();
+    const targetPage = Number(pageInput);
+    if (Number.isInteger(targetPage) && targetPage >= 1 && targetPage <= pageCount) setPage(targetPage - 1);
+  };
+  const importFile = async (file) => {
+    if (!file) return;
+    setImportError('');
+    setImporting(true);
+    try { await onImport(file); }
+    catch (error) { setImportError(error.message || 'The inventory file could not be imported.'); }
+    finally {
+      setImporting(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+  const handleDrop = (event) => {
+    event.preventDefault();
+    void importFile(event.dataTransfer.files[0]);
+  };
+  const clearInventory = async () => {
+    setDeletingAll(true);
+    try { await onDeleteAll(); }
+    finally { setDeletingAll(false); }
+  };
+  const downloadInventory = async () => {
+    try { await exportInventory(inventory, `${scope}-emission-factor-inventory.xlsx`); }
+    catch (error) { setImportError(error.message || 'The inventory export could not be created.'); }
+  };
   return (
     <motion.div key="inventory" className="page-content inventory-page" variants={pageVariants} initial="initial" animate="animate" exit="exit">
-      <div className="section-heading inventory-heading"><div><span className="eyebrow">REFERENCE DATASET</span><h2>Emission factor inventory</h2><p>Manage the factors used to calculate your study's carbon footprint.</p></div><GlassButton variant="primary" onClick={onAdd}><Plus size={16} /> Add factor</GlassButton></div>
+      <div className="section-heading inventory-heading">
+        <div><span className="eyebrow">{scope === 'main' ? 'MAIN REFERENCE DATASET' : 'PERSONAL REFERENCE DATASET'}</span><h2>Emission factor inventory</h2><p>{scope === 'main' ? 'Admin-managed main factors are read-only to workers outside process input selection.' : 'Manage the emission factors saved to your personal workspace.'}</p></div>
+        <div className="section-heading-actions">
+          {isAdmin && <div className="segmented-choice inventory-scope" role="group" aria-label="Inventory scope">
+            <button type="button" className={scope === 'main' ? 'selected' : ''} onClick={() => onScopeChange('main')}>Main inventory</button>
+            <button type="button" className={scope === 'personal' ? 'selected' : ''} onClick={() => onScopeChange('personal')}>Personal inventory</button>
+          </div>}
+          <GlassButton variant="primary" onClick={onAdd}><Plus size={16} /> Add factor</GlassButton>
+        </div>
+      </div>
       <div className="inventory-summary-grid">
         <div className="inventory-summary glass-panel"><span className="summary-mark"><Database size={18} /></span><strong>{inventory.length}</strong><span>Inventory entries</span></div>
-        <div className="inventory-summary glass-panel"><span className="summary-mark"><Calculator size={18} /></span><strong>{inventory.filter((item) => item.category === 'process output').length}</strong><span>Calculated from processes</span></div>
-        <div className={`inventory-summary glass-panel ${needsReview ? 'summary-review' : ''}`}><span className="summary-mark"><WarningCircle size={18} /></span><strong>{needsReview}</strong><span>Zero-factor entries to review</span></div>
+        <div className="inventory-summary glass-panel"><span className="summary-mark"><Calculator size={18} /></span><strong>{inventory.filter((item) => item.inventory_category === 'process output').length}</strong><span>Calculated from processes</span></div>
+        <button type="button" className={`inventory-summary inventory-summary-action glass-panel ${needsReview ? 'summary-review' : ''}`} aria-pressed={zeroFactorOnly} onClick={() => { setQuery(''); setCategory('all'); setZeroFactorOnly((active) => !active); }}>
+          <span className="summary-mark"><WarningCircle size={18} /></span><strong>{needsReview}</strong><span>{zeroFactorOnly ? 'Showing zero-factor entries' : 'Zero-factor entries to review — click to view'}</span>
+        </button>
+      </div>
+      <div className="inventory-import-row">
+        <div className="inventory-import-drop" aria-busy={importing} onDragOver={(event) => event.preventDefault()} onDrop={handleDrop}>
+          <div><strong>Import inventory</strong><span>{importing ? 'Reading and saving your workbook. Large files may take a little while; keep this page open.' : 'Drop an .xlsx, .xls or .csv file, or choose a file. Metadata rows are supported; multi-indicator sheets use GWP100 (preferring no-LT).'}</span></div>
+          <input ref={inputRef} type="file" accept=".xlsx,.xls,.csv" aria-label="Import emission-factor inventory" onChange={(event) => void importFile(event.target.files[0])} />
+          <GlassButton onClick={() => inputRef.current?.click()} disabled={busy || importing}>{importing ? <CircleNotch className="spin" size={16} /> : null}{importing ? 'Importing…' : 'Choose file'}</GlassButton>
+        </div>
+        <div className="inventory-file-actions">
+          <GlassButton onClick={downloadInventory} disabled={!inventory.length}>Export .xlsx</GlassButton>
+          <GlassButton variant="danger" onClick={clearInventory} disabled={!deletableCount || busy || deletingAll} title={`Delete all ${scope === 'main' ? 'main' : 'personal'} inventory factors`}>
+            {deletingAll ? <CircleNotch className="spin" size={15} /> : <Trash size={15} />} {deletingAll ? 'Deleting inventory…' : 'Delete inventory'}
+          </GlassButton>
+        </div>
+        {importError && <div className="inline-error" role="alert">{importError}</div>}
       </div>
       <section className="glass-panel inventory-table-panel">
         <div className="inventory-tools">
-          <div className="search-field"><MagnifyingGlass size={17} /><input placeholder="Search factors, units or sources…" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search emission factors" /></div>
+          <div className="search-field"><MagnifyingGlass size={17} /><input placeholder="Search activities, products or metadata…" value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Search emission factors" /></div>
           <div className="category-filter"><SlidersHorizontal size={16} /><select value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Filter by category">{categories.map((item) => <option key={item} value={item}>{item === 'all' ? 'All categories' : item}</option>)}</select><CaretDown size={14} /></div>
-          <span className="result-count">{filtered.length} of {inventory.length}</span>
+          <span className="result-count">{firstVisible}–{lastVisible} of {filtered.length} matching</span>
         </div>
         <div className="inventory-table-wrap">
           <table className="inventory-table">
-            <thead><tr><th>Factor / material</th><th>Category</th><th>Emission factor</th><th>Source</th><th aria-label="Actions" /></tr></thead>
+            <thead><tr><th>Activity / reference product</th><th>Method</th><th>Category</th><th>Indicator</th><th>Geography</th><th>kg CO2-Eq</th><th>Source</th><th>Actions</th></tr></thead>
             <tbody>
-              {filtered.map((item) => {
-                const isAuto = item.category === 'process output';
+            {visibleItems.map((item) => {
+                const isAuto = item.inventory_category === 'process output';
                 const needsAttention = item.factor === 0 && !isAuto;
                 return (
                   <tr key={item.id}>
-                    <td><div className="factor-name-cell"><span className="factor-kind-icon"><Package size={17} /></span><span><strong>{item.name}</strong><small>{item.unit} basis</small></span></div></td>
-                    <td><span className={`category-tag ${isAuto ? 'derived-category' : ''}`}>{item.category || 'general'}</span></td>
-                    <td><div className={`factor-number-cell ${needsAttention ? 'needs-attention' : ''}`}><strong>{formatNumber(item.factor, 5)}</strong><small>{item.factor_unit}</small>{needsAttention && <span className="review-mini">Review</span>}</div></td>
+                    <td><div className="factor-name-cell"><span className="factor-kind-icon"><Package size={17} /></span><span><strong>{item.activityName || item.name}</strong><small>{item.referenceProductName || item.name} · {item.referenceProductAmount} {item.referenceProductUnit}</small>{item.activityUuidProductUuid && <small>{item.activityUuidProductUuid}</small>}</span></div></td>
+                    <td><span className="source-cell" title={item.method}>{item.method || '—'}</span></td>
+                    <td><span className="source-cell" title={item.category}>{item.category || item.inventory_category || '—'}</span></td>
+                    <td><span className="source-cell" title={item.indicator}>{item.indicator || '—'}</span></td>
+                    <td>{item.geography || '—'}</td>
+                    <td><div className={`factor-number-cell ${needsAttention ? 'needs-attention' : ''}`}><strong>{formatNumber(item.kgCo2Eq, 5)}</strong><small>per {formatNumber(item.referenceProductAmount)} {item.referenceProductUnit}</small>{needsAttention && <span className="review-mini">Review</span>}</div></td>
                     <td><span className="source-cell" title={item.source}>{item.source || '—'}</span></td>
-                    <td><div className="table-actions"><IconButton label={`Edit ${item.name}`} onClick={() => onEdit(item)}><PencilSimple size={15} /></IconButton><IconButton label={`Delete ${item.name}`} danger onClick={() => onDelete(item)}><Trash size={15} /></IconButton></div></td>
+                    <td><div className="table-actions">{isAuto ? <span className="source-cell">Calculated</span> : <><IconButton label={`Edit ${item.name}`} onClick={() => onEdit(item)}><PencilSimple size={15} /></IconButton><IconButton label={`Delete ${item.name}`} danger onClick={() => onDelete(item)}><Trash size={15} /></IconButton></>}</div></td>
                   </tr>
                 );
               })}
-              {!filtered.length && <tr><td colSpan="5"><EmptyInline title="No factors match your filters" body="Try broader words or reset the filters." action={<GlassButton onClick={() => { setQuery(''); setCategory('all'); }}>Clear all filters</GlassButton>} /></td></tr>}
+              {!filtered.length && <tr><td colSpan="8"><EmptyInline title="No factors match your filters" body="Try broader words or reset the filters." action={<GlassButton onClick={() => { setQuery(''); setCategory('all'); }}>Clear all filters</GlassButton>} /></td></tr>}
             </tbody>
           </table>
         </div>
+        {pageCount > 1 && <div className="inventory-pagination" aria-label="Inventory pages">
+          <GlassButton size="sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</GlassButton>
+          <form className="inventory-page-jump" onSubmit={goToPage}>
+            <label htmlFor="inventory-page-number">Page</label>
+            <input id="inventory-page-number" type="number" min="1" max={pageCount} step="1" required value={pageInput} onChange={(event) => setPageInput(event.target.value)} aria-label={`Jump to page, 1 to ${pageCount}`} />
+            <span>of {pageCount}</span>
+            <GlassButton type="submit" size="sm">Go</GlassButton>
+          </form>
+          <GlassButton size="sm" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</GlassButton>
+        </div>}
       </section>
-      <div className="inventory-footnote"><WarningCircle size={15} /> Some starter factors are examples. Validate the emission-factor value, geographical scope and source before using results in a formal LCA report.</div>
+      <div className="inventory-footnote"><WarningCircle size={15} /> Emission factors are reference data, not stock: attaching one to a process never reduces or depletes its value. Validate geography and source before formal LCA reporting.</div>
     </motion.div>
   );
 }
@@ -1065,13 +1176,22 @@ function ProcessModal({ onClose, onCreate, busy }) {
   );
 }
 
-function FlowModal({ process, direction, project, inventory, onClose, onAdd, busy, canBrowseInventory }) {
-  const [sourceMode, setSourceMode] = useState(direction === 'input' && canBrowseInventory ? 'inventory' : 'new');
+function FlowModal({ process, direction, project, inventory, onClose, onAdd, busy }) {
+  const [sourceMode, setSourceMode] = useState(direction === 'input' ? 'inventory' : 'new');
   const [inventoryId, setInventoryId] = useState('');
   const [sourceFlowId, setSourceFlowId] = useState('');
   const [newName, setNewName] = useState('');
   const [unit, setUnit] = useState('kg');
-  const [factor, setFactor] = useState('');
+  const [method, setMethod] = useState('ReCiPe 2016 v1.03, midpoint (H) no LT');
+  const [category, setCategory] = useState('climate change no LT');
+  const [indicator, setIndicator] = useState('global warming potential (GWP100)');
+  const [activityUuidProductUuid, setActivityUuidProductUuid] = useState('');
+  const [activityName, setActivityName] = useState('');
+  const [geography, setGeography] = useState('GLO');
+  const [referenceProductName, setReferenceProductName] = useState('');
+  const [referenceProductUnit, setReferenceProductUnit] = useState('kg');
+  const [referenceProductAmount, setReferenceProductAmount] = useState('1');
+  const [kgCo2Eq, setKgCo2Eq] = useState('');
   const [amount, setAmount] = useState('');
   const [reference, setReference] = useState(false);
   const [includeInMassAllocation, setIncludeInMassAllocation] = useState(true);
@@ -1082,7 +1202,7 @@ function FlowModal({ process, direction, project, inventory, onClose, onAdd, bus
     && !flow.is_burdened
     && flow.include_in_mass_allocation !== false
   ));
-  const selectedItem = inventory.find((item) => item.id === Number(inventoryId));
+  const selectedItem = inventory.find((item) => String(item.id) === String(inventoryId));
   const availableSources = useMemo(() => {
     if (!isInput) return [];
     const already = new Set(process.flows.filter((flow) => flow.direction === 'input' && flow.source_flow_id).map((flow) => flow.source_flow_id));
@@ -1104,29 +1224,44 @@ function FlowModal({ process, direction, project, inventory, onClose, onAdd, bus
     } else if (sourceMode === 'inventory') {
       if (!inventoryId) { setError('Choose an inventory factor.'); return; }
       payload.inventory_id = Number(inventoryId);
-      if (true) {
-        if (amount.trim() !== '') {
-          const parsed = Number(amount);
-          if (!Number.isFinite(parsed) || (isInput ? parsed < 0 : parsed <= 0)) { setError('Enter a valid amount.'); return; }
-          payload.amount = parsed;
-        } else { setError(isInput ? 'Input amount is required.' : 'Enter the output amount.'); return; }
-      }
+      if (amount.trim() === '') { setError(isInput ? 'Input amount is required.' : 'Enter the output amount.'); return; }
+      const parsed = Number(amount);
+      if (!Number.isFinite(parsed) || (isInput ? parsed < 0 : parsed <= 0)) { setError('Enter a valid amount.'); return; }
+      payload.amount = parsed;
       if (!isInput && reference) payload.is_reference_product = true;
     } else {
-      if (!newName.trim() || !unit.trim()) { setError('Enter an item name and unit.'); return; }
-      payload.new_inventory_name = newName.trim();
-      payload.unit = unit.trim();
       if (isInput) {
-        const parsedFactor = Number(factor);
-        if (factor.trim() === '' || !Number.isFinite(parsedFactor)) { setError('Enter an emission factor for the new input.'); return; }
-        payload.new_inventory_factor = parsedFactor;
-      }
-      if (true) {
-        if (amount.trim() !== '') {
-          const parsed = Number(amount);
-          if (!Number.isFinite(parsed) || (isInput ? parsed < 0 : parsed <= 0)) { setError('Enter a valid amount.'); return; }
-          payload.amount = parsed;
-        } else { setError(isInput ? 'Input amount is required.' : 'Enter the output amount.'); return; }
+        const parsedReferenceAmount = Number(referenceProductAmount);
+        const parsedFactor = Number(kgCo2Eq);
+        if (!activityName.trim() || !referenceProductName.trim() || !referenceProductUnit.trim()) {
+          setError('Complete the activity, reference product and unit fields.'); return;
+        }
+        if (!Number.isFinite(parsedReferenceAmount) || parsedReferenceAmount === 0) { setError('Reference product amount must be a non-zero number.'); return; }
+        if (kgCo2Eq.trim() === '' || !Number.isFinite(parsedFactor)) { setError('Enter a valid kg CO2-Eq value.'); return; }
+        if (amount.trim() === '') { setError('Input quantity is required.'); return; }
+        const parsedAmount = Number(amount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount < 0) { setError('Enter a valid process input quantity.'); return; }
+        payload.amount = parsedAmount;
+        payload.new_inventory_item = {
+          method: method.trim(),
+          category: category.trim(),
+          indicator: indicator.trim(),
+          activityUuidProductUuid: activityUuidProductUuid.trim(),
+          activityName: activityName.trim(),
+          geography: geography.trim(),
+          referenceProductName: referenceProductName.trim(),
+          referenceProductUnit: referenceProductUnit.trim(),
+          referenceProductAmount: parsedReferenceAmount,
+          kgCo2Eq: parsedFactor,
+        };
+      } else {
+        if (!newName.trim() || !unit.trim()) { setError('Enter an item name and unit.'); return; }
+        payload.new_inventory_name = newName.trim();
+        payload.unit = unit.trim();
+        if (amount.trim() === '') { setError('Enter the output amount.'); return; }
+        const parsedAmount = Number(amount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) { setError('Enter a valid amount.'); return; }
+        payload.amount = parsedAmount;
       }
       if (!isInput && reference) payload.is_reference_product = true;
     }
@@ -1138,36 +1273,67 @@ function FlowModal({ process, direction, project, inventory, onClose, onAdd, bus
       <form className="modal-form" onSubmit={submit}>
         {isInput && availableSources.length > 0 && (
           <div className="segmented-choice" role="group" aria-label="Input source type">
-            {canBrowseInventory && <button type="button" className={sourceMode === 'inventory' ? 'selected' : ''} onClick={() => setSourceMode('inventory')}><Database size={15} /> From inventory</button>}
+            <button type="button" className={sourceMode === 'inventory' ? 'selected' : ''} onClick={() => setSourceMode('inventory')}><Database size={15} /> From inventory</button>
             <button type="button" className={sourceMode === 'chain' ? 'selected' : ''} onClick={() => setSourceMode('chain')}><LinkSimple size={15} /> From earlier stage</button>
             <button type="button" className={sourceMode === 'new' ? 'selected' : ''} onClick={() => setSourceMode('new')}><Plus size={15} /> New item</button>
           </div>
         )}
         {isInput && availableSources.length === 0 && (
           <div className="segmented-choice single-choice">
-            {canBrowseInventory && <button type="button" className={sourceMode === 'inventory' ? 'selected' : ''} onClick={() => setSourceMode('inventory')}><Database size={15} /> From inventory</button>}
+            <button type="button" className={sourceMode === 'inventory' ? 'selected' : ''} onClick={() => setSourceMode('inventory')}><Database size={15} /> From inventory</button>
             <button type="button" className={sourceMode === 'new' ? 'selected' : ''} onClick={() => setSourceMode('new')}><Plus size={15} /> New item</button>
           </div>
         )}
         {isInput && sourceMode === 'inventory' && (
           <>
-            <SearchSelect label="Material, utility or product" items={inventory.filter((item) => item.category !== 'process output')} value={inventoryId} onChange={setInventoryId} placeholder="Start typing a name" />
-            {selectedItem && <span className="field-hint">Amounts for this item are in {selectedItem.unit}.</span>}
+            <SearchSelect label="Search Main and Personal emission factors" items={inventory} value={inventoryId} onChange={setInventoryId} placeholder="Activity, product, geography or UUID" />
+            {selectedItem && (
+              <section className="selected-ef-card" aria-label="Selected emission-factor metadata">
+                <div className="selected-ef-heading"><strong>{selectedItem.activityName || selectedItem.name}</strong><span>{selectedItem.inventory_source}</span></div>
+                <dl>
+                  <div><dt>Reference product</dt><dd>{selectedItem.referenceProductName || selectedItem.name}</dd></div>
+                  <div><dt>Geography</dt><dd>{selectedItem.geography || '—'}</dd></div>
+                  <div><dt>Reference unit / amount</dt><dd>{selectedItem.referenceProductAmount} {selectedItem.referenceProductUnit}</dd></div>
+                  <div><dt>kg CO2-Eq</dt><dd>{formatNumber(selectedItem.kgCo2Eq, 7)}</dd></div>
+                  <div><dt>Method</dt><dd>{selectedItem.method || '—'}</dd></div>
+                  <div><dt>Category</dt><dd>{selectedItem.category || '—'}</dd></div>
+                  <div><dt>Indicator</dt><dd>{selectedItem.indicator || '—'}</dd></div>
+                  <div><dt>Activity UUID_Product UUID</dt><dd>{selectedItem.activityUuidProductUuid || '—'}</dd></div>
+                </dl>
+              </section>
+            )}
           </>
         )}
         {sourceMode === 'chain' && isInput && (
           <Field label="Output from an earlier stage"><select autoFocus value={sourceFlowId} onChange={(event) => setSourceFlowId(event.target.value)}><option value="">Select an available output</option>{availableSources.map((source) => <option key={source.id} value={source.id}>{source.name} · {formatNumber(source.remaining)} {source.unit} remaining</option>)}</select><span className="field-hint">The source output's embodied emissions are carried into this process.</span></Field>
         )}
-        {(sourceMode === 'new' || !isInput) && (
+        {sourceMode === 'new' && isInput && (
+          <>
+            <div className="form-grid two-cols">
+              <Field label="Activity Name"><input autoFocus value={activityName} onChange={(event) => setActivityName(event.target.value)} placeholder="Activity / process name" /></Field>
+              <Field label="Reference Product Name"><input value={referenceProductName} onChange={(event) => setReferenceProductName(event.target.value)} placeholder="Reference product" /></Field>
+              <Field label="Geography"><input value={geography} onChange={(event) => setGeography(event.target.value)} placeholder="GLO, IN…" /></Field>
+              <Field label="Reference Product Unit"><input value={referenceProductUnit} onChange={(event) => { setReferenceProductUnit(event.target.value); setUnit(event.target.value); }} placeholder="kg" /></Field>
+              <Field label="Reference Product Amount"><input type="number" step="any" value={referenceProductAmount} onChange={(event) => setReferenceProductAmount(event.target.value)} /></Field>
+              <Field label="kg CO2-Eq" hint="Total impact for the reference product amount above."><input type="number" step="any" value={kgCo2Eq} onChange={(event) => setKgCo2Eq(event.target.value)} placeholder="2.1938711" /></Field>
+              <Field label="Activity UUID_Product UUID" hint="Optional; a UUID is generated if left blank."><input value={activityUuidProductUuid} onChange={(event) => setActivityUuidProductUuid(event.target.value)} placeholder="Auto-generated" /></Field>
+              <Field label="Method"><input value={method} onChange={(event) => setMethod(event.target.value)} /></Field>
+              <Field label="Category"><input value={category} onChange={(event) => setCategory(event.target.value)} /></Field>
+              <Field label="Indicator"><input value={indicator} onChange={(event) => setIndicator(event.target.value)} /></Field>
+            </div>
+            <div className="modal-help"><Database size={16} /> This complete factor is saved to your Personal Inventory for reuse.</div>
+          </>
+        )}
+        {sourceMode === 'new' && !isInput && (
           <div className="form-grid two-cols">
             <Field label="Item name"><input autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="e.g. Process water" /></Field>
             <Field label="Unit"><input value={unit} onChange={(event) => setUnit(event.target.value)} placeholder="kg, kWh, L…" /></Field>
-            {isInput && <Field label="Emission factor" hint={`kg CO₂-eq per ${unit || 'unit'}`}><input type="number" step="any" value={factor} onChange={(event) => setFactor(event.target.value)} placeholder="0.42" /></Field>}
           </div>
         )}
-        <div className="form-grid two-cols">
-          <Field label={`${sourceMode === 'chain' ? 'Amount to take' : 'Amount'}${(sourceMode === 'inventory' && selectedItem) ? ` (${selectedItem.unit})` : (sourceMode === 'new' || !isInput) && unit ? ` (${unit})` : ''}`} hint={sourceMode === 'chain' ? 'Leave blank to take the remaining available amount.' : isInput ? 'Required for inputs.' : 'Required. Every output is a new item.'}>
-            <input type="number" min={isInput ? '0' : '0.000001'} step="any" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder={sourceMode === 'chain' ? 'Auto / remaining' : isInput ? 'e.g. 125' : 'e.g. 100'} required={!(sourceMode === 'chain' && isInput)} />
+        {((sourceMode === 'inventory' && selectedItem) || sourceMode === 'new' || sourceMode === 'chain') && (
+          <div className="form-grid two-cols">
+          <Field label={`${sourceMode === 'chain' ? 'Amount to take' : 'Process input quantity'}${(sourceMode === 'inventory' && selectedItem) ? ` (${selectedItem.referenceProductUnit || selectedItem.unit})` : sourceMode === 'new' && isInput ? ` (${referenceProductUnit || 'unit'})` : sourceMode === 'new' && unit ? ` (${unit})` : ''}`} hint={sourceMode === 'chain' ? 'Leave blank to take the remaining available amount.' : 'Quantity of this factor entering this process; the factor is kg CO2-Eq / Reference Product Amount.'}>
+            <input type="number" min={sourceMode === 'chain' ? '0.000001' : '0'} step="any" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder={sourceMode === 'chain' ? 'Auto / remaining' : 'e.g. 125'} required={!(sourceMode === 'chain' && isInput)} />
           </Field>
           {!isInput && (
             <div className="flow-option-stack">
@@ -1200,7 +1366,8 @@ function FlowModal({ process, direction, project, inventory, onClose, onAdd, bus
               </label>
             </div>
           )}
-        </div>
+          </div>
+        )}
         {error && <div className="form-alert" role="alert"><WarningCircle size={16} /> {error}</div>}
         <div className="modal-actions"><GlassButton onClick={onClose}>Cancel</GlassButton><GlassButton variant="primary" type="submit" disabled={busy}>{busy ? <CircleNotch className="spin" size={16} /> : <Plus size={16} />} Add {direction}</GlassButton></div>
       </form>
@@ -1209,35 +1376,67 @@ function FlowModal({ process, direction, project, inventory, onClose, onAdd, bus
 }
 
 function InventoryModal({ item, onClose, onSave, busy }) {
-  const [name, setName] = useState(item?.name || '');
-  const [unit, setUnit] = useState(item?.unit || 'kg');
-  const [factor, setFactor] = useState(item ? String(item.factor) : '');
-  const [category, setCategory] = useState(item?.category || 'custom');
+  const [method, setMethod] = useState(item?.method || 'ReCiPe 2016 v1.03, midpoint (H) no LT');
+  const [category, setCategory] = useState(item?.category || 'climate change no LT');
+  const [indicator, setIndicator] = useState(item?.indicator || 'global warming potential (GWP100)');
+  const [activityUuidProductUuid, setActivityUuidProductUuid] = useState(item?.activityUuidProductUuid || '');
+  const [activityName, setActivityName] = useState(item?.activityName || item?.name || '');
+  const [geography, setGeography] = useState(item?.geography || 'GLO');
+  const [referenceProductName, setReferenceProductName] = useState(item?.referenceProductName || item?.name || '');
+  const [unit, setUnit] = useState(item?.referenceProductUnit || item?.unit || 'kg');
+  const [referenceProductAmount, setReferenceProductAmount] = useState(item ? String(item.referenceProductAmount || 1) : '1');
+  const [kgCo2Eq, setKgCo2Eq] = useState(item ? String(item.kgCo2Eq ?? Number(item.factor || 0) * Number(item.referenceProductAmount || 1)) : '');
   const [source, setSource] = useState(item?.source || 'user-added');
   const [error, setError] = useState('');
-  const isAuto = item?.category === 'process output';
+  const isAuto = item?.inventory_category === 'process output';
   const submit = async (event) => {
     event.preventDefault();
-    if (!name.trim() || !unit.trim() || (!isAuto && factor.trim() === '')) { setError('Complete the item name, unit and emission factor.'); return; }
-    const numericFactor = Number(factor);
-    if (!isAuto && !Number.isFinite(numericFactor)) { setError('Enter a valid emission factor.'); return; }
+    if (!activityName.trim() || !referenceProductName.trim() || !unit.trim() || kgCo2Eq.trim() === '') {
+      setError('Complete the activity, reference product, unit and kg CO2-Eq fields.'); return;
+    }
+    const parsedAmount = Number(referenceProductAmount);
+    const parsedKgCo2Eq = Number(kgCo2Eq);
+    if (!Number.isFinite(parsedAmount) || parsedAmount === 0) { setError('Reference product amount must be a non-zero number.'); return; }
+    if (!Number.isFinite(parsedKgCo2Eq)) { setError('Enter a valid kg CO2-Eq value.'); return; }
     try {
-      await onSave({ name: name.trim(), unit: unit.trim(), factor: isAuto ? Number(item.factor) : numericFactor, category, source: source.trim() || 'user-added' }, item?.id);
+      await onSave({
+        method: method.trim(),
+        category: category.trim(),
+        indicator: indicator.trim(),
+        activityUuidProductUuid: activityUuidProductUuid.trim(),
+        activityName: activityName.trim(),
+        geography: geography.trim(),
+        referenceProductName: referenceProductName.trim(),
+        referenceProductUnit: unit.trim(),
+        referenceProductAmount: parsedAmount,
+        kgCo2Eq: parsedKgCo2Eq,
+        name: referenceProductName.trim(),
+        unit: unit.trim(),
+        factor: parsedKgCo2Eq / parsedAmount,
+        inventory_category: item?.inventory_category || 'custom',
+        source: source.trim() || 'user-added',
+      }, item?.id);
     } catch (err) { setError(err.message); }
   };
   return (
-    <Modal title={item ? 'Edit emission factor' : 'Add emission factor'} subtitle="Keep the source and unit basis clear so the calculation can be checked." onClose={onClose}>
+    <Modal title={item ? 'Edit emission factor' : 'Add emission factor'} subtitle="Capture the full LCA emission-factor record and reference-product basis." onClose={onClose} wide>
       <form className="modal-form" onSubmit={submit}>
-        <Field label="Material or activity name"><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Grid electricity" /></Field>
         <div className="form-grid two-cols">
-          <Field label="Unit basis"><input value={unit} onChange={(event) => setUnit(event.target.value)} disabled={isAuto} placeholder="kg, kWh, L…" /></Field>
-          <Field label="Emission factor" hint={`kg CO₂-eq per ${unit || 'unit'}`}><input type="number" step="any" value={factor} onChange={(event) => setFactor(event.target.value)} disabled={isAuto} placeholder="0.42" /></Field>
+          <Field label="Activity Name"><input autoFocus value={activityName} onChange={(event) => setActivityName(event.target.value)} placeholder="Activity / process name" /></Field>
+          <Field label="Reference Product Name"><input value={referenceProductName} onChange={(event) => setReferenceProductName(event.target.value)} placeholder="Reference product" /></Field>
+          <Field label="Geography"><input value={geography} onChange={(event) => setGeography(event.target.value)} placeholder="GLO, IN…" /></Field>
+          <Field label="Reference Product Unit"><input value={unit} onChange={(event) => setUnit(event.target.value)} disabled={isAuto} placeholder="kg" /></Field>
+          <Field label="Reference Product Amount"><input type="number" step="any" value={referenceProductAmount} onChange={(event) => setReferenceProductAmount(event.target.value)} disabled={isAuto} /></Field>
+          <Field label="kg CO2-Eq" hint="Total for the reference product amount above."><input type="number" step="any" value={kgCo2Eq} onChange={(event) => setKgCo2Eq(event.target.value)} disabled={isAuto} placeholder="2.1938711" /></Field>
+          <Field label="Activity UUID_Product UUID" hint="Optional; generated automatically if blank."><input value={activityUuidProductUuid} onChange={(event) => setActivityUuidProductUuid(event.target.value)} placeholder="Auto-generated" /></Field>
+          <Field label="Method"><input value={method} onChange={(event) => setMethod(event.target.value)} /></Field>
+          <Field label="Category"><input value={category} onChange={(event) => setCategory(event.target.value)} /></Field>
+          <Field label="Indicator"><input value={indicator} onChange={(event) => setIndicator(event.target.value)} /></Field>
         </div>
         <div className="form-grid two-cols">
-          <Field label="Category"><select value={category} onChange={(event) => setCategory(event.target.value)} disabled={isAuto}><option value="energy">Energy</option><option value="feedstock">Feedstock</option><option value="chemical">Chemical</option><option value="utility">Utility</option><option value="transport">Transport</option><option value="waste">Waste</option><option value="custom">Custom</option><option value="general">General</option>{isAuto && <option value="process output">Process output</option>}</select></Field>
           <Field label="Source / citation"><input value={source} onChange={(event) => setSource(event.target.value)} placeholder="Dataset, paper or database" /></Field>
         </div>
-        {isAuto && <div className="modal-help"><Calculator size={16} /> This factor is calculated from the process that produces the item. Its unit and value are read-only.</div>}
+        {isAuto && <div className="modal-help"><Calculator size={16} /> This factor is calculated from the process that produces the item. Its reference unit and value are read-only.</div>}
         {error && <div className="form-alert" role="alert"><WarningCircle size={16} /> {error}</div>}
         <div className="modal-actions"><GlassButton onClick={onClose}>Cancel</GlassButton><GlassButton variant="primary" type="submit" disabled={busy}>{busy ? <CircleNotch className="spin" size={16} /> : <Check size={16} />} Save factor</GlassButton></div>
       </form>
@@ -1423,6 +1622,7 @@ function App() {
   const [projectId, setProjectId] = useState(() => Number(localStorage.getItem('carbon-lca:project')) || null);
   const [project, setProject] = useState(null);
   const [inventory, setInventory] = useState([]);
+  const [inventoryScope, setInventoryScope] = useState('main');
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1457,10 +1657,11 @@ function App() {
   }, [projectId]);
 
   const loadInventory = useCallback(async () => {
-    const rows = await api('/inventory');
+    const path = isAdmin && inventoryScope === 'main' ? '/inventory' : '/personal-inventory';
+    const rows = await api(path);
     setInventory(rows);
     return rows;
-  }, []);
+  }, [isAdmin, inventoryScope]);
 
   const loadProject = useCallback(async (id = projectId) => {
     if (!id) { setProject(null); return null; }
@@ -1474,7 +1675,7 @@ function App() {
     try {
       const [rows] = await Promise.all([
         loadProjects(),
-        isAdmin ? loadInventory() : Promise.resolve(setInventory([])),
+        loadInventory(),
       ]);
       const activeId = rows ?? projectId;
       if (activeId) await loadProject(activeId);
@@ -1489,7 +1690,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, loadProjects, loadInventory, loadProject, projectId, push]);
+  }, [loadProjects, loadInventory, loadProject, projectId, push]);
 
   useEffect(() => { if (user) refreshAll(); }, [user, refreshAll]);
   useEffect(() => {
@@ -1518,16 +1719,20 @@ function App() {
     setBusy(true);
     try {
       const result = await operation();
-      if (refresh) await Promise.all([loadProject(), ...(isAdmin ? [loadInventory()] : [])]);
+      if (refresh) await Promise.all([loadProject(), loadInventory()]);
       if (successMessage) push(successMessage);
       return result;
     } catch (error) {
-      push(error.message ? `We couldn’t save that. ${error.message}` : 'We couldn’t save your change. Check your connection and try again.', 'error');
+      const quotaExceeded = error.code === 'resource-exhausted' || /quota exceeded/i.test(error.message || '');
+      const message = quotaExceeded
+        ? 'Firestore rejected the operation because a project quota is exhausted. A bulk delete may have completed some batches; check Firebase usage/billing, then refresh and retry when quota is available.'
+        : error.message ? `We couldn’t save that. ${error.message}` : 'We couldn’t save your change. Check your connection and try again.';
+      push(message, 'error');
       throw error;
     } finally {
       setBusy(false);
     }
-  }, [isAdmin, loadProject, loadInventory, push]);
+  }, [loadProject, loadInventory, push]);
 
   const login = async (email, password, role) => {
     let session;
@@ -1566,8 +1771,12 @@ function App() {
   };
 
   const navigateView = (nextView) => {
-    if (nextView === 'inventory' && !isAdmin) return;
     setView(nextView);
+  };
+
+  const changeInventoryScope = (scope) => {
+    if (!isAdmin && scope !== 'personal') return;
+    setInventoryScope(scope);
   };
 
   const createProject = async (payload) => {
@@ -1613,6 +1822,15 @@ function App() {
     setModal(null);
   };
 
+  const openFlow = async (process, direction) => {
+    try {
+      const factors = direction === 'input' ? await api('/process-inventory') : [];
+      setModal({ type: 'flow', process, direction, inventory: factors });
+    } catch (error) {
+      push(`Could not load emission factors for this process: ${error.message}`, 'error');
+    }
+  };
+
   const updateFlow = async (id, payload) => transact(() => api(`/flows/${id}`, json('PUT', payload)), 'Flow updated.');
 
   const deleteFlow = async (flow) => {
@@ -1623,7 +1841,8 @@ function App() {
   };
 
   const saveInventory = async (payload, id) => {
-    await transact(() => api(id ? `/inventory/${id}` : '/inventory', json(id ? 'PUT' : 'POST', payload)), id ? 'Emission factor updated.' : 'Emission factor added.', false);
+    const path = isAdmin && inventoryScope === 'main' ? '/inventory' : '/personal-inventory';
+    await transact(() => api(id ? `${path}/${id}` : path, json(id ? 'PUT' : 'POST', payload)), id ? 'Emission factor updated.' : 'Emission factor added.', false);
     await Promise.all([loadInventory(), loadProject()]);
     setModal(null);
   };
@@ -1631,7 +1850,50 @@ function App() {
   const deleteInventory = async (item) => {
     const force = await askConfirm({ title: `Delete “${item.name}”?`, body: 'If a process still uses it, those flows lose this emission factor.', confirmLabel: 'Delete factor' });
     if (!force) return;
-    await transact(() => api(`/inventory/${item.id}?force=true`, { method: 'DELETE' }), 'Emission factor deleted.');
+    const path = isAdmin && inventoryScope === 'main' ? '/inventory' : '/personal-inventory';
+    await transact(() => api(`${path}/${item.id}?force=true`, { method: 'DELETE' }), 'Emission factor deleted.');
+  };
+
+  const deleteAllInventory = async () => {
+    const deletableCount = inventory.filter((item) => item.inventory_category !== 'process output' && item.category !== 'process output').length;
+    if (!deletableCount) return;
+    const inventoryName = isAdmin && inventoryScope === 'main' ? 'Main' : 'Personal';
+    const confirmed = await askConfirm({
+      title: `Delete all ${inventoryName.toLowerCase()} inventory factors?`,
+      body: `This permanently deletes ${deletableCount} factor${deletableCount === 1 ? '' : 's'} from the ${inventoryName} Inventory and detaches them from any process inputs that use them. Calculated process outputs are retained.`,
+      confirmLabel: 'Delete all factors',
+    });
+    if (!confirmed) return;
+    const path = isAdmin && inventoryScope === 'main' ? '/inventory' : '/personal-inventory';
+    try {
+      await transact(() => api(`${path}?all=true`, { method: 'DELETE' }), `${inventoryName} Inventory cleared.`);
+    } catch {
+      try { await loadInventory(); }
+      catch (error) { push(`Could not refresh inventory after the delete stopped. ${error.message}`, 'error'); }
+    }
+  };
+
+  const importInventory = async (file) => {
+    const path = isAdmin && inventoryScope === 'main' ? '/inventory' : '/personal-inventory';
+    setBusy(true);
+    let importRequested = false;
+    try {
+      const records = await parseEmissionFactorFile(file);
+      importRequested = true;
+      const result = await api(`${path}/import`, json('POST', {
+        records: records.map(importedFactorPayload),
+      }));
+      await loadInventory();
+      const duplicateMessage = result.duplicates
+        ? ` ${result.duplicates} duplicate row${result.duplicates === 1 ? ' was' : 's were'} skipped.`
+        : '';
+      push(`${result.imported} emission factor${result.imported === 1 ? '' : 's'} imported.${duplicateMessage}`);
+    } catch (error) {
+      if (importRequested) await loadInventory();
+      throw error;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const calculate = async () => {
@@ -1699,7 +1961,9 @@ function App() {
         <TopBar view={view} setView={navigateView} onSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} role={user.role} onLogout={logout} onAccount={() => setModal({ type: 'password' })} />
         <main className="workspace-main" id="main" tabIndex={-1}>
           <WelcomeHeader project={project} projects={projects} projectId={projectId} onSelectProject={setProjectId} onCreate={() => setModal({ type: 'project' })} onDelete={deleteProject} canManageStudies />
-          {!projects.length ? (
+          {view === 'inventory' ? (
+            <InventoryPage key={`inventory-${inventoryScope}`} inventory={inventory} selectedItem={selectedFactor} onAdd={() => setModal({ type: 'inventory', item: null })} onEdit={(item) => setModal({ type: 'inventory', item })} onDelete={deleteInventory} onDeleteAll={deleteAllInventory} onImport={importInventory} busy={busy} isAdmin={isAdmin} scope={isAdmin ? inventoryScope : 'personal'} onScopeChange={changeInventoryScope} />
+          ) : !projects.length ? (
             <ProjectEmptyState onCreate={() => setModal({ type: 'project' })} />
           ) : !project ? (
             <div className="loading-project glass-panel"><CircleNotch className="spin" size={22} /> Loading selected study…</div>
@@ -1721,7 +1985,10 @@ function App() {
                     <div>
                       <div className="process-heading-title"><h2>Process chain</h2><CalculationInfo /></div>
                     </div>
-                    <GlassButton variant="primary" onClick={() => setModal({ type: 'process' })}><Plus size={16} /> Add process</GlassButton>
+                    <div className="section-heading-actions">
+                      <GlassButton onClick={() => { void exportProcess(project, `${project.name || 'process'}-emissions.xlsx`).catch((error) => push(`Could not export process: ${error.message}`, 'error')); }}>Export process .xlsx</GlassButton>
+                      <GlassButton variant="primary" onClick={() => setModal({ type: 'process' })}><Plus size={16} /> Add process</GlassButton>
+                    </div>
                   </div>
                   <div className="process-page-summary glass-panel">
                     <dl className="summary-metrics" aria-label="Study summary">
@@ -1742,10 +2009,9 @@ function App() {
                       {busy ? <CircleNotch className="spin" size={16} /> : <Calculator size={16} />} Recalculate
                     </GlassButton>
                   </div>
-                  <ProcessSection project={project} onRefresh={loadProject} onAddFlow={(process, direction) => setModal({ type: 'flow', process, direction, canBrowseInventory: isAdmin })} onCreateProcess={() => setModal({ type: 'process' })} onRename={renameProcess} onDeleteProcess={deleteProcess} onUpdateFlow={updateFlow} onDeleteFlow={deleteFlow} focusProcessId={focusProcessId} onFocusProcessHandled={clearFocusProcess} />
+                  <ProcessSection project={project} onRefresh={loadProject} onAddFlow={openFlow} onCreateProcess={() => setModal({ type: 'process' })} onRename={renameProcess} onDeleteProcess={deleteProcess} onUpdateFlow={updateFlow} onDeleteFlow={deleteFlow} focusProcessId={focusProcessId} onFocusProcessHandled={clearFocusProcess} />
                 </motion.div>
               )}
-              {view === 'inventory' && <InventoryPage key="inventory" inventory={inventory} selectedItem={selectedFactor} onAdd={() => setModal({ type: 'inventory', item: null })} onEdit={(item) => setModal({ type: 'inventory', item })} onDelete={deleteInventory} busy={busy} />}
             </AnimatePresence>
           )}
           <footer className="workspace-footer"><span><span className="footer-live-dot" /> Local LCA workspace</span><span>CSIR–IIP · Carbon LCA <b>kg CO₂-eq</b></span></footer>
@@ -1754,7 +2020,7 @@ function App() {
       <AnimatePresence>
         {modal?.type === 'project' && <ProjectModal onClose={() => setModal(null)} onCreate={createProject} busy={busy} />}
         {modal?.type === 'process' && <ProcessModal onClose={() => setModal(null)} onCreate={createProcess} busy={busy} />}
-        {modal?.type === 'flow' && project && <FlowModal process={modal.process} direction={modal.direction} project={project} inventory={inventory} onClose={() => setModal(null)} onAdd={addFlow} busy={busy} canBrowseInventory={modal.canBrowseInventory} />}
+        {modal?.type === 'flow' && project && <FlowModal process={modal.process} direction={modal.direction} project={project} inventory={modal.inventory || []} onClose={() => setModal(null)} onAdd={addFlow} busy={busy} />}
         {modal?.type === 'inventory' && <InventoryModal item={modal.item} onClose={() => setModal(null)} onSave={saveInventory} busy={busy} />}
         {modal?.type === 'password' && <PasswordSettingsModal role={user.role} username={user.username} onClose={() => setModal(null)} onSubmit={updatePassword} onDeleteWorker={deleteWorkerAccount} busy={busy} />}
         {confirmState && <ConfirmModal title={confirmState.title} body={confirmState.body} confirmLabel={confirmState.confirmLabel} onConfirm={() => settleConfirm(true)} onCancel={() => settleConfirm(false)} />}

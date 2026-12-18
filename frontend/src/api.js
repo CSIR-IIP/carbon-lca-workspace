@@ -28,8 +28,9 @@ const secondaryApp = app
 const secondaryAuth = secondaryApp ? getAuth(secondaryApp) : null;
 
 import {
-  AUTO_CATEGORY, AUTO_SOURCE, KEPT_SOURCE, buildProjectDetail, cleanName,
-  cleanUnit, evaluateProject, factorUnitFor, flowToOut, normUnit, tolerance,
+  AUTO_CATEGORY, AUTO_SOURCE, KEPT_SOURCE, buildProjectDetail, cleanName, emissionFactorKey,
+  isValidEmissionFactor,
+  cleanUnit, evaluateProject, factorUnitFor, flowToOut, normUnit, normalizeEmissionFactor, sameEmissionFactor, tolerance,
 } from './calculations.js';
 
 function fail(message, status = 400) {
@@ -70,7 +71,7 @@ function toNumberId(value) {
 function checkedFactor(value) {
   if (value == null || value === '') fail('Emission factor is required.');
   const factor = Number(value);
-  if (!Number.isFinite(factor) || Math.abs(factor) > 1e9) fail('Emission factor must be a finite number within the allowed range.');
+  if (!isValidEmissionFactor(factor)) fail('Emission factor must be a finite number within the allowed range.');
   return factor;
 }
 
@@ -108,6 +109,19 @@ async function nextId(collectionName) {
   });
 }
 
+async function reserveIds(collectionName, count) {
+  const counterRef = doc(db, 'counters', collectionName);
+  return runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(counterRef);
+    const start = snap.exists() ? Number(snap.data().nextId || 1) : 1;
+    if (!Number.isSafeInteger(start) || start < 1) fail(`The ${collectionName} ID counter is invalid.`);
+    const next = start + count;
+    if (snap.exists()) transaction.update(counterRef, { nextId: next });
+    else transaction.set(counterRef, { nextId: next });
+    return start;
+  });
+}
+
 async function readProject(projectId, profile) {
   const projectRef = doc(db, 'projects', String(projectId));
   const projectSnap = await getDoc(projectRef);
@@ -125,14 +139,19 @@ async function readProject(projectId, profile) {
     .sort((a, b) => a.order_index - b.order_index);
   const flows = flowSnap.docs.map((item) => ({ id: Number(item.id), ...item.data() }))
     .filter((item) => Number(item.projectId) === Number(projectId));
-  const factorIds = [...new Set(flows.map((flow) => flow.inventory_id).filter((id) => id != null))];
+  const factorIds = [...new Set(flows.filter((flow) => !flow.inventorySnapshot).map((flow) => flow.inventory_id).filter((id) => id != null))];
   const factors = new Map();
   await Promise.all(factorIds.map(async (id) => {
     const snap = await getDoc(doc(db, 'emissionFactors', String(id)));
-    if (snap.exists()) factors.set(Number(id), { id: Number(id), ...snap.data() });
+    if (snap.exists()) factors.set(Number(id), normalizeEmissionFactor({ id: Number(id), ...snap.data() }));
   }));
   for (const flow of flows) {
-    flow.inventory = flow.inventory_id == null ? null : (factors.get(Number(flow.inventory_id)) || null);
+    flow.inventory = flow.inventorySnapshot
+      ? normalizeEmissionFactor(flow.inventorySnapshot)
+      : (flow.inventory_id == null ? null : (factors.get(Number(flow.inventory_id)) || null));
+    if (flow.inventory && !flow.inventory_source) {
+      flow.inventory_source = flow.inventory.ownerUid == null ? 'Main Inventory' : 'Personal Inventory';
+    }
     const process = processes.find((item) => item.id === Number(flow.processId));
     if (process) {
       flow.process_id = process.id;
@@ -165,34 +184,47 @@ async function syncProject(projectId, profile) {
   }));
   const calc = evaluateProject(project);
   const batch = writeBatch(db);
+  const flowUpdates = new Map();
+  const mergeFlowUpdate = (id, patch) => {
+    flowUpdates.set(id, { ...(flowUpdates.get(id) || {}), ...patch });
+  };
   for (const process of project.processes) {
     for (const flow of process.flows) {
       const fc = calc.flows.get(flow.id);
       const patch = {};
       if (flow.is_reference_product !== undefined) patch.is_reference_product = flow.is_reference_product;
       if (flow.is_auto_output && fc) patch.amount = fc.amount;
-      if (Object.keys(patch).length) batch.update(doc(db, 'flows', String(flow.id)), patch);
+      if (Object.keys(patch).length) mergeFlowUpdate(flow.id, patch);
     }
   }
   for (const [inventoryId, derived] of calc.autoItems) {
     const item = project.processes.flatMap((process) => process.flows)
       .find((flow) => flow.inventory_id === inventoryId)?.inventory;
-    if (!item || item.category !== AUTO_CATEGORY) continue;
+    if (!item || (item.inventory_category || item.category) !== AUTO_CATEGORY) continue;
     const producerFlows = profile.role === 'admin'
       ? await getDocs(query(collection(db, 'flows'), where('inventory_id', '==', inventoryId)))
       : await getDocs(query(collection(db, 'flows'), where('ownerUid', '==', profile.uid)));
-    const producedElsewhere = producerFlows.docs.some((flowDoc) => {
+    const relatedFlows = producerFlows.docs.filter((flowDoc) => Number(flowDoc.data().inventory_id) === inventoryId);
+    const producedElsewhere = relatedFlows.some((flowDoc) => {
       const flow = flowDoc.data();
       return Number(flow.inventory_id) === inventoryId
         && flow.direction === 'output'
         && Number(flow.projectId) !== Number(projectId);
     });
     if (producedElsewhere) continue;
-    batch.update(doc(db, 'emissionFactors', String(inventoryId)), {
+    const factorPatch = {
       factor: derived.factor, unit: derived.unit,
       factor_unit: factorUnitFor(derived.unit), source: AUTO_SOURCE,
-    });
+      kgCo2Eq: derived.factor, referenceProductUnit: derived.unit, referenceProductAmount: 1,
+    };
+    const updatedItem = normalizeEmissionFactor({ ...item, ...factorPatch });
+    batch.update(doc(db, 'emissionFactors', String(inventoryId)), factorPatch);
+    relatedFlows.forEach((flowDoc) => mergeFlowUpdate(Number(flowDoc.id), {
+      inventorySnapshot: updatedItem,
+      inventory_source: updatedItem.ownerUid == null ? 'Main Inventory' : 'Personal Inventory',
+    }));
   }
+  for (const [flowId, patch] of flowUpdates) batch.update(doc(db, 'flows', String(flowId)), patch);
   await batch.commit();
   return buildProjectDetail(project, calc);
 }
@@ -204,12 +236,12 @@ async function tidyAutoItems(profile) {
   ]);
   const flows = flowSnap.docs.map((item) => item.data());
   const batch = writeBatch(db);
-  for (const factorDoc of factorSnap.docs.filter((item) => item.data().category === AUTO_CATEGORY)) {
+  for (const factorDoc of factorSnap.docs.filter((item) => (item.data().inventory_category || item.data().category) === AUTO_CATEGORY)) {
     const id = Number(factorDoc.id);
     const related = flows.filter((flow) => Number(flow.inventory_id) === id);
     if (related.some((flow) => flow.direction === 'output')) continue;
     if (related.length) {
-      batch.update(factorDoc.ref, { category: 'custom', source: KEPT_SOURCE, ownerUid: null });
+      batch.update(factorDoc.ref, { inventory_category: 'custom', source: KEPT_SOURCE });
     } else {
       batch.delete(factorDoc.ref);
     }
@@ -217,26 +249,38 @@ async function tidyAutoItems(profile) {
   await batch.commit();
 }
 
-async function getInventory(profile, search = '') {
-  await requireAdmin();
-  const snap = await getDocs(collection(db, 'emissionFactors'));
+async function getInventory(profile, scope = 'main', search = '') {
+  if (scope === 'main') await requireAdmin();
+  const snap = scope === 'main'
+    ? await getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', null)))
+    : await getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', profile.uid)));
   const term = search.trim().toLowerCase();
-  return snap.docs.map((item) => ({ id: Number(item.id), ...item.data() }))
-    .filter((item) => item.ownerUid == null || item.ownerUid === profile.uid)
-    .filter((item) => !term || item.name.toLowerCase().includes(term))
+  return snap.docs.map((item) => normalizeEmissionFactor({
+    id: Number(item.id), ...item.data(), inventory_source: scope === 'main' ? 'Main Inventory' : 'Personal Inventory',
+  }))
+    .filter((item) => !term || `${item.name} ${item.activityName} ${item.referenceProductName}`.toLowerCase().includes(term))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function getProcessInventory(profile, search = '') {
+  const [mainSnap, personalSnap] = await Promise.all([
+    getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', null))),
+    getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', profile.uid))),
+  ]);
+  const term = search.trim().toLowerCase();
+  return [
+    ...mainSnap.docs.map((item) => normalizeEmissionFactor({ id: Number(item.id), ...item.data(), inventory_source: 'Main Inventory' })),
+    ...personalSnap.docs.map((item) => normalizeEmissionFactor({ id: Number(item.id), ...item.data(), inventory_source: 'Personal Inventory' })),
+  ].filter((item) => (item.inventory_category || item.category) !== AUTO_CATEGORY)
+    .filter((item) => !term || `${item.name} ${item.activityName} ${item.referenceProductName} ${item.geography}`.toLowerCase().includes(term))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 async function findInventoryByName(name, excludeId = null, profile = null) {
-  let snapshots;
-  if (!profile || profile.role === 'admin') {
-    snapshots = [await getDocs(collection(db, 'emissionFactors'))];
-  } else {
-    snapshots = await Promise.all([
-      getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', null))),
-      getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', profile.uid))),
-    ]);
-  }
+  const snapshots = await Promise.all([
+    getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', null))),
+    ...(profile ? [getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', profile.uid)))] : []),
+  ]);
   return snapshots.flatMap((snap) => snap.docs.map((item) => ({ id: Number(item.id), ...item.data() })))
     .filter((item) => item.id !== excludeId && item.name.toLowerCase() === name.toLowerCase())
     .sort((a, b) => a.id - b.id)[0] || null;
@@ -251,13 +295,44 @@ async function resolveInventory(profile, project, payload) {
   if (payload.inventory_id) {
     const existing = await inventoryItem(payload.inventory_id);
     if (!existing) fail('Inventory item not found.', 404);
+    if (existing.ownerUid != null && existing.ownerUid !== profile.uid) fail('Personal inventory items are private to their owner.', 403);
     return { item: existing, created: false };
+  }
+  if (payload.new_inventory_item) {
+    const body = payload.new_inventory_item;
+    const activityName = cleanName(body.activityName || body.activity_name, 'Activity name');
+    const unit = cleanUnit(body.referenceProductUnit || body.reference_product_unit);
+    const referenceProductAmount = Number(body.referenceProductAmount ?? body.reference_product_amount ?? 1);
+    const kgCo2Eq = checkedFactor(body.kgCo2Eq ?? body.kg_co2_eq);
+    if (!Number.isFinite(referenceProductAmount) || referenceProductAmount === 0) fail('Reference product amount must be a non-zero number.');
+    const factor = kgCo2Eq / referenceProductAmount;
+    if (!isValidEmissionFactor(factor)) fail('Emission factor per reference unit is outside the allowed range.');
+    const id = await nextId('emissionFactors');
+    const item = normalizeEmissionFactor({
+      ...body,
+      id,
+      name: body.referenceProductName || body.reference_product_name || activityName,
+      activityName,
+      referenceProductName: body.referenceProductName || body.reference_product_name || activityName,
+      referenceProductUnit: unit,
+      referenceProductAmount,
+      kgCo2Eq,
+      unit,
+      factor,
+      factor_unit: factorUnitFor(unit),
+      inventory_category: 'custom',
+      source: 'user-added',
+      ownerUid: profile.uid,
+    });
+    if (!item.activityUuidProductUuid) item.activityUuidProductUuid = crypto.randomUUID();
+    await setDoc(doc(db, 'emissionFactors', String(id)), item);
+    return { item, created: true };
   }
   const name = cleanName(payload.new_inventory_name);
   const unit = payload.unit ? cleanUnit(payload.unit) : 'kg';
   if (payload.new_inventory_factor != null) {
     const factor = Number(payload.new_inventory_factor);
-    if (!Number.isFinite(factor) || Math.abs(factor) > 1e9) fail('Emission factor must be a finite number within the allowed range.');
+    if (!isValidEmissionFactor(factor)) fail('Emission factor must be a finite number within the allowed range.');
     payload.new_inventory_factor = factor;
   }
   if (payload.direction === 'output') {
@@ -267,16 +342,19 @@ async function resolveInventory(profile, project, payload) {
       const existing = await findInventoryByName(candidate, null, profile);
       if (!existing) {
         const id = await nextId('emissionFactors');
-        const item = {
-          id, name: candidate, unit, factor: 0,
-          factor_unit: factorUnitFor(unit), category: AUTO_CATEGORY,
-          source: AUTO_SOURCE, ownerUid: profile.uid,
-        };
+        const item = normalizeEmissionFactor({
+          id, name: candidate, activityName: candidate, referenceProductName: candidate,
+          activityUuidProductUuid: crypto.randomUUID(),
+          method: '', category: '', indicator: '', geography: '',
+          unit, referenceProductUnit: unit, referenceProductAmount: 1,
+          factor: 0, kgCo2Eq: 0, factor_unit: factorUnitFor(unit),
+          inventory_category: AUTO_CATEGORY, source: AUTO_SOURCE, ownerUid: profile.uid,
+        });
         await setDoc(doc(db, 'emissionFactors', String(id)), item);
         return { item, created: true };
       }
       let producedElsewhere = false;
-      if (existing.category === AUTO_CATEGORY) {
+      if ((existing.inventory_category || existing.category) === AUTO_CATEGORY) {
         const outputFlows = profile.role === 'admin'
           ? await getDocs(query(collection(db, 'flows'), where('inventory_id', '==', existing.id)))
           : await getDocs(query(collection(db, 'flows'), where('ownerUid', '==', profile.uid)));
@@ -287,7 +365,7 @@ async function resolveInventory(profile, project, payload) {
             && Number(flow.projectId) !== Number(project.id);
         });
       }
-      if (existing.category !== AUTO_CATEGORY || !producedElsewhere) return { item: existing, created: false };
+      if ((existing.inventory_category || existing.category) !== AUTO_CATEGORY || !producedElsewhere) return { item: existing, created: false };
       suffix += 1;
       candidate = `${name} (${project.name}${suffix > 2 ? ` ${suffix - 1}` : ''})`.slice(0, 200);
     }
@@ -300,12 +378,14 @@ async function resolveInventory(profile, project, payload) {
     return { item: existing, created: false };
   }
   const id = await nextId('emissionFactors');
-  const item = {
+  const item = normalizeEmissionFactor({
     id, name, unit, factor: payload.new_inventory_factor ?? 0,
-    factor_unit: factorUnitFor(unit), category: 'custom',
+    kgCo2Eq: payload.new_inventory_factor ?? 0, referenceProductAmount: 1,
+    referenceProductUnit: unit, activityName: name, referenceProductName: name,
+    factor_unit: factorUnitFor(unit), inventory_category: 'custom',
     source: payload.new_inventory_factor != null ? 'user-added' : 'placeholder — replace with a cited factor',
     ownerUid: profile.uid,
-  };
+  });
   await setDoc(doc(db, 'emissionFactors', String(id)), item);
   return { item, created: true };
 }
@@ -344,14 +424,13 @@ async function addFlow(profile, processId, payload) {
     fail('An output must be a new item; give new_inventory_name.');
   }
   if (profile.role === 'worker') {
-    if (payload.inventory_id) fail('Workers can only add inventory items through a process flow.', 403);
     if (payload.new_inventory_name && await findInventoryByName(payload.new_inventory_name, null, profile)) {
       fail('That item already exists. Ask an administrator to select or update it.', 409);
-    } else if (!payload.new_inventory_name && !payload.source_flow_id) {
+    } else if (!payload.inventory_id && !payload.new_inventory_name && !payload.new_inventory_item && !payload.source_flow_id) {
       fail('Workers can only add a new item or link an earlier process output.', 403);
     }
   }
-  const routes = [Boolean(payload.inventory_id), Boolean(String(payload.new_inventory_name || '').trim()), Boolean(payload.source_flow_id)];
+  const routes = [Boolean(payload.inventory_id), Boolean(String(payload.new_inventory_name || '').trim() || payload.new_inventory_item), Boolean(payload.source_flow_id)];
   if (routes.filter(Boolean).length !== 1) fail('Provide exactly one of inventory_id, new_inventory_name or source_flow_id.');
   const isInput = payload.direction === 'input';
   if (payload.amount != null) {
@@ -406,7 +485,7 @@ async function addFlow(profile, processId, payload) {
     inventory = resolved.item;
     name = inventory.name;
     inventoryId = inventory.id;
-    if (!isInput && payload.new_inventory_name && inventory.category === AUTO_CATEGORY) name = cleanName(payload.new_inventory_name);
+    if (!isInput && payload.new_inventory_name && (inventory.inventory_category || inventory.category) === AUTO_CATEGORY) name = cleanName(payload.new_inventory_name);
     if (isInput && !resolved.created) unit = assertUnit(inventory, payload.unit);
     else unit = payload.unit ? cleanUnit(payload.unit) : inventory.unit;
     if (payload.amount != null) amount = payload.amount;
@@ -418,6 +497,8 @@ async function addFlow(profile, processId, payload) {
     id, projectId: project.id, processId, ownerUid: profile.uid,
     direction: payload.direction, name, amount, unit,
     inventory_id: inventoryId ?? null, source_flow_id: sourceFlowId,
+    inventory_source: inventory?.ownerUid == null ? 'Main Inventory' : 'Personal Inventory',
+    inventorySnapshot: inventory ? normalizeEmissionFactor(inventory) : null,
     is_burdened: isInput, is_reference_product: Boolean(payload.is_reference_product && !isInput),
     include_in_mass_allocation: isInput ? true : payload.include_in_mass_allocation !== false,
     is_auto_output: isAuto,
@@ -560,87 +641,207 @@ async function deleteProcess(profile, processId) {
   return { ok: true, removed_dependent_inputs: dependents.length };
 }
 
-async function inventoryMutation(profile, path, method, body, queryString = '') {
-  await requireAdmin();
-  if (path === '/inventory' && method === 'GET') {
-    const url = new URL(`https://local.invalid${path}${queryString || ''}`);
-    return getInventory(profile, url.searchParams.get('search') || '');
+async function inventoryMutation(profile, path, method, body, queryString = '', scope = 'main') {
+  if (scope === 'main') await requireAdmin();
+  const ownerUid = scope === 'main' ? null : profile.uid;
+  const url = new URL(`https://local.invalid${path}${queryString || ''}`);
+  const collectionQuery = query(collection(db, 'emissionFactors'), where('ownerUid', '==', ownerUid));
+  if (path === `/${scope === 'main' ? 'inventory' : 'personal-inventory'}` && method === 'GET') {
+    return getInventory(profile, scope, url.searchParams.get('search') || '');
   }
-  if (path === '/inventory' && method === 'POST') {
-    const name = cleanName(body.name);
-    const unit = cleanUnit(body.unit);
-    if (await findInventoryByName(name, null, profile)) fail('An inventory item with this name already exists.');
-    const id = await nextId('emissionFactors');
-    const item = {
-      id, name, unit, factor: checkedFactor(body.factor), factor_unit: factorUnitFor(unit),
-      category: body.category || 'custom', source: body.source || 'user-added', ownerUid: null,
-    };
-    await setDoc(doc(db, 'emissionFactors', String(id)), item);
+  const normalizeInput = (input, id, generateUuid = true) => {
+    const unit = cleanUnit(input.referenceProductUnit || input.unit);
+    const referenceProductAmount = Number(input.referenceProductAmount ?? 1);
+    const kgCo2Eq = checkedFactor(input.kgCo2Eq ?? input.factor);
+    if (!Number.isFinite(referenceProductAmount) || referenceProductAmount === 0) fail('Reference product amount must be a non-zero number.');
+    const factor = kgCo2Eq / referenceProductAmount;
+    if (!isValidEmissionFactor(factor)) fail('Emission factor per reference unit is outside the allowed range.');
+    const activityName = cleanName(input.activityName || input.name, 'Activity name');
+    const item = normalizeEmissionFactor({
+      ...input, id,
+      name: input.referenceProductName || input.name || activityName,
+      activityName,
+      referenceProductName: input.referenceProductName || input.name || activityName,
+      referenceProductUnit: unit, unit, referenceProductAmount, kgCo2Eq,
+      factor,
+      factor_unit: factorUnitFor(unit),
+      inventory_category: input.inventory_category || 'custom',
+      source: input.source || (id ? 'user-edited' : 'user-added'),
+      ownerUid,
+    });
+    if (generateUuid && !item.activityUuidProductUuid) item.activityUuidProductUuid = crypto.randomUUID();
     return item;
-  }
-  const match = path.match(/^\/inventory\/(\d+)$/);
-  if (!match) fail('Unknown inventory operation.', 404);
-  const id = Number(match[1]);
-  const item = await inventoryItem(id);
-  if (!item) fail('Not found.', 404);
-  if (method === 'PUT') {
-    const name = cleanName(body.name);
-    const duplicate = await findInventoryByName(name, id, profile);
-    if (duplicate) fail('Another inventory item already uses this name.');
-    const keepsAuto = item.category === AUTO_CATEGORY && body.category === AUTO_CATEGORY;
-    const unit = keepsAuto ? item.unit : cleanUnit(body.unit);
-    const patch = { name };
-    if (!keepsAuto) {
-      patch.unit = unit;
-      patch.factor = checkedFactor(body.factor);
-      patch.factor_unit = factorUnitFor(unit);
-      patch.category = body.category || 'custom';
-      patch.source = body.source || 'user-edited';
+  };
+  if (path === `/${scope === 'main' ? 'inventory' : 'personal-inventory'}/import` && method === 'POST') {
+    if (!Array.isArray(body.records) || body.records.length === 0) fail('Provide emission-factor records to import.');
+    if (body.records.length > 50000) fail('A single import is limited to 50,000 records.');
+    const existing = await getDocs(collectionQuery);
+    const seen = new Set(existing.docs
+      .filter((factorDoc) => {
+        const factor = factorDoc.data();
+        return factor.inventory_category !== AUTO_CATEGORY && factor.category !== AUTO_CATEGORY;
+      })
+      .map((factorDoc) => emissionFactorKey(normalizeEmissionFactor(factorDoc.data()))));
+    const candidates = [];
+    let duplicates = 0;
+    body.records.forEach((input, index) => {
+      let candidate;
+      try {
+        candidate = normalizeInput(input, null, false);
+      } catch (error) {
+        const rowError = new Error(`Import record ${index + 1}: ${error.message}`);
+        rowError.status = error.status || 400;
+        throw rowError;
+      }
+      const key = emissionFactorKey(candidate);
+      if (seen.has(key)) {
+        duplicates += 1;
+        return;
+      }
+      seen.add(key);
+      candidates.push(candidate);
+    });
+
+    let imported = 0;
+    try {
+      for (let offset = 0; offset < candidates.length; offset += 450) {
+        const chunk = candidates.slice(offset, offset + 450);
+        const firstId = await reserveIds('emissionFactors', chunk.length);
+        const batch = writeBatch(db);
+        chunk.forEach((candidate, index) => {
+          const id = firstId + index;
+          batch.set(doc(db, 'emissionFactors', String(id)), {
+            ...candidate,
+            id,
+            activityUuidProductUuid: candidate.activityUuidProductUuid || '',
+          });
+        });
+        await batch.commit();
+        imported += chunk.length;
+      }
+    } catch (error) {
+      const importError = new Error(`Imported ${imported} of ${candidates.length} new records before the write failed: ${error.message}`);
+      importError.status = error.status || 500;
+      throw importError;
     }
-    await updateDoc(doc(db, 'emissionFactors', String(id)), patch);
-    if (!keepsAuto && unit !== item.unit) {
-      const flowSnap = await getDocs(query(collection(db, 'flows'), where('inventory_id', '==', id)));
-      const batch = writeBatch(db);
+    return { imported, duplicates, total: body.records.length };
+  }
+  if (path === `/${scope === 'main' ? 'inventory' : 'personal-inventory'}` && method === 'DELETE') {
+    if (url.searchParams.get('all') !== 'true') fail('Use all=true to delete an entire inventory.');
+    const inventorySnap = await getDocs(collectionQuery);
+    const factors = inventorySnap.docs.filter((factorDoc) => {
+      const factor = factorDoc.data();
+      return factor.inventory_category !== AUTO_CATEGORY && factor.category !== AUTO_CATEGORY;
+    });
+    const factorIds = new Set(factors.map((factorDoc) => Number(factorDoc.id)));
+    if (!factorIds.size) return { ok: true, deleted_items: 0, detached_flows: 0 };
+
+    const flowDocs = new Map();
+    if (scope === 'personal') {
+      const ownedFlows = await getDocs(query(collection(db, 'flows'), where('ownerUid', '==', profile.uid)));
+      ownedFlows.docs.forEach((flowDoc) => {
+        if (factorIds.has(Number(flowDoc.data().inventory_id))) flowDocs.set(flowDoc.id, flowDoc);
+      });
+    } else {
+      const flowSnap = await getDocs(query(collection(db, 'flows'), where('inventory_id', '>', 0)));
       flowSnap.docs.forEach((flowDoc) => {
-        const flow = flowDoc.data();
-        if (flow.direction === 'input' && flow.source_flow_id == null) batch.update(flowDoc.ref, { unit });
+        if (factorIds.has(Number(flowDoc.data().inventory_id))) flowDocs.set(flowDoc.id, flowDoc);
+      });
+    }
+
+    const affected = new Map();
+    const writes = [];
+    flowDocs.forEach((flowDoc) => {
+      const flow = flowDoc.data();
+      affected.set(Number(flow.projectId), flow.ownerUid);
+      writes.push({ type: 'update', ref: flowDoc.ref });
+    });
+    factors.forEach((factorDoc) => writes.push({ type: 'delete', ref: factorDoc.ref }));
+    for (let offset = 0; offset < writes.length; offset += 450) {
+      const batch = writeBatch(db);
+      writes.slice(offset, offset + 450).forEach((write) => {
+        if (write.type === 'update') {
+          batch.update(write.ref, { inventory_id: null, inventorySnapshot: null, inventory_source: null });
+        } else {
+          batch.delete(write.ref);
+        }
       });
       await batch.commit();
     }
-    if (!keepsAuto) {
-      const usedFlows = await getDocs(query(collection(db, 'flows'), where('inventory_id', '==', id)));
-      const profileByProject = new Map();
-      usedFlows.docs.forEach((flowDoc) => {
-        const flow = flowDoc.data();
-        profileByProject.set(Number(flow.projectId), flow.ownerUid);
+    for (const [projectId, flowOwnerUid] of affected) {
+      await syncProject(projectId, {
+        uid: flowOwnerUid,
+        role: flowOwnerUid === profile.uid ? profile.role : 'worker',
       });
-      for (const [projectId, ownerUid] of profileByProject) {
-        await syncProject(projectId, { uid: ownerUid, role: 'admin' });
-      }
     }
-    return { ...item, ...patch };
+    return { ok: true, deleted_items: factors.length, detached_flows: flowDocs.size };
   }
-  if (method === 'DELETE') {
-    const url = new URL(`https://local.invalid/${queryString || ''}`);
-    const force = url.searchParams.get('force') === 'true';
-    const flowSnap = await getDocs(query(collection(db, 'flows'), where('inventory_id', '==', id)));
-    if (!flowSnap.empty && !force) {
-      const projects = new Set(flowSnap.docs.map((flowDoc) => flowDoc.data().projectId));
-      fail(`"${item.name}" is used by ${flowSnap.size} flow(s) in ${projects.size} project(s).`, 409);
+  if (path === `/${scope === 'main' ? 'inventory' : 'personal-inventory'}` && method === 'POST') {
+    const items = await getDocs(collectionQuery);
+    const candidate = normalizeInput(body, null, false);
+    if (items.docs.some((row) => sameEmissionFactor(normalizeEmissionFactor(row.data()), candidate))) {
+      fail('An emission factor with the same activity, method, geography and reference basis already exists.');
     }
-    const affected = new Map();
+    const id = await nextId('emissionFactors');
+    const item = { ...candidate, id, activityUuidProductUuid: candidate.activityUuidProductUuid || crypto.randomUUID() };
+    await setDoc(doc(db, 'emissionFactors', String(id)), item);
+    return item;
+  }
+  const match = path.match(new RegExp(`^/${scope === 'main' ? 'inventory' : 'personal-inventory'}/(\\d+)$`));
+  if (!match) fail('Unknown inventory operation.', 404);
+  const id = Number(match[1]);
+  const item = await inventoryItem(id);
+  if (!item || item.ownerUid !== ownerUid) fail('Not found.', 404);
+  if (method === 'PUT') {
+    const itemQuery = await getDocs(collectionQuery);
+    const candidate = normalizeInput(body, id);
+    if (itemQuery.docs.some((row) => Number(row.id) !== id && sameEmissionFactor(normalizeEmissionFactor(row.data()), candidate))) {
+      fail('An emission factor with the same activity, method, geography and reference basis already exists.');
+    }
+    const keepsAuto = (item.inventory_category || item.category) === AUTO_CATEGORY;
+    if (keepsAuto) fail('Calculated process outputs cannot be edited as emission factors.');
+    await updateDoc(doc(db, 'emissionFactors', String(id)), candidate);
+    const flowFilter = query(collection(db, 'flows'), where('inventory_id', '==', id));
+    const flowSnap = await getDocs(scope === 'main'
+      ? flowFilter
+      : query(collection(db, 'flows'), where('inventory_id', '==', id), where('ownerUid', '==', profile.uid)));
+    const projectOwners = new Map();
     const batch = writeBatch(db);
     flowSnap.docs.forEach((flowDoc) => {
       const flow = flowDoc.data();
+      batch.update(flowDoc.ref, {
+        inventorySnapshot: candidate,
+        inventory_source: ownerUid == null ? 'Main Inventory' : 'Personal Inventory',
+        ...(flow.direction === 'input' && flow.source_flow_id == null ? { unit: candidate.unit } : {}),
+      });
+      projectOwners.set(Number(flow.projectId), flow.ownerUid);
+    });
+    if (!flowSnap.empty) await batch.commit();
+    for (const [projectId, flowOwnerUid] of projectOwners) await syncProject(projectId, { uid: flowOwnerUid, role: flowOwnerUid === profile.uid ? profile.role : 'worker' });
+    return candidate;
+  }
+  if (method === 'DELETE') {
+    const force = url.searchParams.get('force') === 'true';
+    const flowQuery = scope === 'main'
+      ? query(collection(db, 'flows'), where('inventory_id', '==', id))
+      : query(collection(db, 'flows'), where('inventory_id', '==', id), where('ownerUid', '==', profile.uid));
+    const flowSnap = await getDocs(flowQuery);
+    const ownedFlows = flowSnap.docs;
+    if (ownedFlows.length && !force) {
+      const projects = new Set(ownedFlows.map((flowDoc) => flowDoc.data().projectId));
+      fail(`"${item.name}" is used by ${ownedFlows.length} flow(s) in ${projects.size} project(s).`, 409);
+    }
+    const affected = new Map();
+    const batch = writeBatch(db);
+    ownedFlows.forEach((flowDoc) => {
+      const flow = flowDoc.data();
       affected.set(Number(flow.projectId), flow.ownerUid);
-      batch.update(flowDoc.ref, { inventory_id: null });
+      batch.update(flowDoc.ref, { inventory_id: null, inventorySnapshot: null, inventory_source: null });
     });
     batch.delete(doc(db, 'emissionFactors', String(id)));
     await batch.commit();
-    for (const [projectId, ownerUid] of affected) {
-      await syncProject(projectId, { uid: ownerUid, role: 'admin' });
-    }
-    return { ok: true, detached_flows: flowSnap.size };
+    for (const [projectId, flowOwnerUid] of affected) await syncProject(projectId, { uid: flowOwnerUid, role: flowOwnerUid === profile.uid ? profile.role : 'worker' });
+    return { ok: true, detached_flows: ownedFlows.length };
   }
   fail('Unsupported inventory operation.', 405);
 }
@@ -725,17 +926,22 @@ async function dispatch(path, options = {}) {
     }
     const processesSnap = await getDocs(query(collection(db, 'processes'), where('ownerUid', '==', target.id)));
     const flowsSnap = await getDocs(query(collection(db, 'flows'), where('ownerUid', '==', target.id)));
-    const factorsSnap = await getDocs(query(collection(db, 'emissionFactors'), where('ownerUid', '==', target.id)));
     processesSnap.docs.forEach((item) => batch.update(item.ref, { ownerUid: adminUid }));
     flowsSnap.docs.forEach((item) => batch.update(item.ref, { ownerUid: adminUid }));
-    factorsSnap.docs.forEach((item) => batch.update(item.ref, { ownerUid: adminUid }));
     batch.update(target.ref, { active: false });
     await batch.commit();
     return { username, transferred_projects: transferred, deactivated: true };
   }
 
+  if (pathname === '/process-inventory' && method === 'GET') {
+    const url = new URL(`https://local.invalid${pathname}${queryString ? `?${queryString}` : ''}`);
+    return getProcessInventory(profile, url.searchParams.get('search') || '');
+  }
   if (pathname === '/inventory' || pathname.startsWith('/inventory/')) {
-    return inventoryMutation(profile, pathname, method, body, queryString ? `?${queryString}` : '');
+    return inventoryMutation(profile, pathname, method, body, queryString ? `?${queryString}` : '', 'main');
+  }
+  if (pathname === '/personal-inventory' || pathname.startsWith('/personal-inventory/')) {
+    return inventoryMutation(profile, pathname, method, body, queryString ? `?${queryString}` : '', 'personal');
   }
 
   if (pathname === '/projects' && method === 'GET') return listProjects(profile);
